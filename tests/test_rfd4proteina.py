@@ -305,7 +305,7 @@ def test_a_single_chain_contig_declares_plain_ids(local_config, isolated_cwd, ne
 def test_the_tables_are_declared(local_config, isolated_cwd, new_pipeline):
     built, _ = _build(local_config, isolated_cwd, new_pipeline, name="tables")
     tables = built.tables
-    assert tables.structures.info.columns == ["id", "structures.id", "design", "cif", "pdb", "n_chains", "n_residues"]
+    assert tables.structures.info.columns == ["id", "structures.id", "design", "cif", "pdb", "n_chains", "n_residues", "fixed", "designed"]
     assert tables.sequences.info.columns == ["id", "design", "structures.id", "source_pdb", "chain", "sequence", "length"]
     assert tables.metrics.info.columns == ["id", "structures.id"]
     assert tables.missing.info.columns == ["id", "removed_by", "kind", "cause"]
@@ -856,3 +856,107 @@ def test_every_variant_but_daint_maps_the_env_and_the_weights_folder():
         assert config["folders"]["repositories"]["RFD4Proteina"], variant
     daint = yaml.safe_load((ROOT / "config.daint.yaml").read_text())
     assert "RFD4Proteina" not in daint["environments"], "RFD4-Proteina ships x86-64 wheels only"
+
+
+# ── fixed / designed, read off the generated CIF's conditioning annotation ───
+
+def _annotated_cif(rows):
+    """A generated CIF carrying only the columns conditioned_selections reads."""
+    header = ("data_test\nloop_\n_atom_site.group_PDB\n_atom_site.label_atom_id\n_atom_site.auth_comp_id\n"
+              "_atom_site.auth_asym_id\n_atom_site.auth_seq_id\n"
+              "_atom_site.annotation_src-coordinate-conditioned-region_1_atom\n"
+              "_atom_site.Cartn_x\n_atom_site.Cartn_y\n_atom_site.Cartn_z\n")
+    return header + "".join(rows) + "#\n"
+
+
+def _residue_rows(chain, first, last, source):
+    return [f"ATOM {atom} ALA {chain} {i} {source} 0.0 0.0 0.0\n"
+            for i in range(first, last + 1) for atom in ("N", "CA", "C")]
+
+
+def test_fixed_and_designed_come_from_the_conditioning_annotation(tmp_path, record_case):
+    """The coordinate-conditioned residues become `fixed` and the rest `designed`, both chain-aware over the design's own numbering."""
+    pp = _load_script("pipe_rfd4proteina_postprocess")
+    cif = tmp_path / "d_generated.cif"
+    cif.write_text(_annotated_cif(_residue_rows("A", 1, 4, "A1")
+                                  + _residue_rows("A", 5, 7, ".")
+                                  + _residue_rows("A", 8, 9, "A12")
+                                  + _residue_rows("B", 1, 2, ".")))
+    fixed, designed = pp.conditioned_selections(str(cif))
+    record_case(input="conditioned_selections(CIF: A1-4 and A8-9 conditioned, A5-7 and B1-2 not)",
+                expected=("A1-4+A8-9", "A5-7+B1-2"), actual=(fixed, designed))
+    assert (fixed, designed) == ("A1-4+A8-9", "A5-7+B1-2")
+
+
+def test_a_cif_without_the_annotation_leaves_both_columns_empty(tmp_path, capsys):
+    """A build that writes no conditioning annotation gets empty cells and a warning, not a guess from the contig."""
+    pp = _load_script("pipe_rfd4proteina_postprocess")
+    cif = tmp_path / "d_generated.cif"
+    cif.write_text("data_test\nloop_\n_atom_site.group_PDB\n_atom_site.auth_asym_id\n_atom_site.auth_seq_id\n"
+                   "ATOM A 1\nATOM A 2\n#\n")
+    assert pp.conditioned_selections(str(cif)) == ("", "")
+    assert "no conditioning annotation" in capsys.readouterr().err
+
+
+# ── the numbering an input CIF hands upstream ────────────────────────────────
+
+def _numbered_cif(pairs):
+    """A CIF carrying only the columns the numbering check reads; pairs are (label_seq_id, auth_seq_id)."""
+    header = ("data_test\nloop_\n_atom_site.group_PDB\n_atom_site.label_atom_id\n_atom_site.label_comp_id\n"
+              "_atom_site.label_seq_id\n_atom_site.auth_asym_id\n_atom_site.auth_seq_id\n")
+    return header + "".join(f"ATOM CA ALA {label} A {auth}\n" for label, auth in pairs) + "#\n"
+
+
+def test_a_cif_whose_numberings_agree_is_used_as_it_is(tmp_path):
+    """Nothing to repair: upstream resolves the contig where the contig is written."""
+    inputs = _load_script("pipe_rfd4proteina_inputs")
+    cif = tmp_path / "ok.cif"
+    cif.write_text(_numbered_cif([(7, 7), (8, 8), (55, 55)]))
+    assert inputs.author_numbering_survives(str(cif))
+
+
+def test_a_cif_renumbered_from_one_is_not_trusted(tmp_path, record_case):
+    """label_seq_id 1..N beside author numbering 7.. is the case that resolved a contig onto the wrong residues."""
+    inputs = _load_script("pipe_rfd4proteina_inputs")
+    cif = tmp_path / "renumbered.cif"
+    cif.write_text(_numbered_cif([(1, 7), (2, 8), (3, 55)]))
+    survives = inputs.author_numbering_survives(str(cif))
+    record_case(input="author_numbering_survives(label 1-3 vs author 7,8,55)", expected=False, actual=survives)
+    assert not survives
+
+
+def test_a_non_polymer_atom_does_not_decide_the_numbering(tmp_path):
+    """A HETATM carries '.' in label_seq_id, which is not a disagreement."""
+    inputs = _load_script("pipe_rfd4proteina_inputs")
+    cif = tmp_path / "het.cif"
+    cif.write_text(_numbered_cif([(7, 7), (".", 180), (8, 8)]))
+    assert inputs.author_numbering_survives(str(cif))
+
+
+def test_the_range_error_gains_the_author_numbering(tmp_path, record_case):
+    """Upstream names the range it resolved against without saying which numbering it is; the author range is appended."""
+    inputs = _load_script("pipe_rfd4proteina_inputs")
+    cif = tmp_path / "parent.cif"
+    cif.write_text(_numbered_cif([(1, 4), (2, 5), (159, 179)]))
+    message = inputs.name_the_numbering(
+        "Preserved segment 'A108-172' runs outside chain A, whose residues are 1-162", str(cif))
+    record_case(input="name_the_numbering(upstream range complaint, author 4-179)",
+                expected="names label_seq_id and the author range 4-179", actual=message)
+    assert "chain A is 4-179 in the author numbering" in message
+    assert message.startswith("Preserved segment 'A108-172' runs outside chain A")
+
+
+def test_an_unrelated_failure_is_passed_through(tmp_path):
+    """Only the range complaint is annotated; every other message is upstream's, verbatim."""
+    inputs = _load_script("pipe_rfd4proteina_inputs")
+    cif = tmp_path / "parent.cif"
+    cif.write_text(_numbered_cif([(1, 4)]))
+    assert inputs.name_the_numbering("CUDA out of memory", str(cif)) == "CUDA out of memory"
+
+
+def test_a_cif_that_declares_no_numbering_is_left_alone(tmp_path):
+    """No columns to compare is no demonstrated disagreement, so the file is used as it is rather than rerouted."""
+    inputs = _load_script("pipe_rfd4proteina_inputs")
+    cif = tmp_path / "bare.cif"
+    cif.write_text("data_test\nloop_\n_atom_site.group_PDB\n_atom_site.auth_asym_id\nATOM A\n#\n")
+    assert inputs.author_numbering_survives(str(cif))

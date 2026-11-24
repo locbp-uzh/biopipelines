@@ -9,6 +9,7 @@
   - [Internal Conventions](#internal-conventions)
     - [Value-Based `csv` Streams](#value-based-csv-streams)
     - [`resi-csv` Streams](#resi-csv-streams)
+    - [The Numbering Contract: a residue number is the author numbering](#the-numbering-contract-a-residue-number-is-the-author-numbering)
     - [The Ligand Contract: compounds = chemistry, structures = coordinates](#the-ligand-contract-compounds-chemistry-structures-coordinates)
     - [Contract Enforcement](#contract-enforcement)
     - [Internal Tools and Input Shorthands](#internal-tools-and-input-shorthands)
@@ -196,6 +197,18 @@ Two obligations follow.
 2. **A consumer that cannot represent several chains refuses rather than concatenates.** Sequence-level tools (MSA generation, solubility, stability) are correct on a per-chain row and wrong on a fused one, so the split is what makes them correct for free.
 
 A single-chain design carries no suffix and no chain label. That is deliberate: adding one would change the ids of every existing pipeline to describe a distinction that is not there.
+
+#### The Numbering Contract: a residue number is the author numbering
+
+Every residue number this framework writes or reads is the **author numbering** — `auth_seq_id` in mmCIF, the residue sequence number of a PDB's columns 23-26. Selections (`"A114+A145"`), `PDB.remove`, `fixed` / `redesigned`, contigs, hotspots, every `residues` column of a `resi-csv` stream and every table column that names a position all speak it, and a tool that reads a structure resolves a number against it.
+
+The alternative an mmCIF also carries, `label_seq_id`, is by specification an index over the entity's canonical sequence; it is a different quantity, not a different spelling of the same one. The two agree only by accident. They disagree whenever the author numbering does not start at 1, has a gap, carries an insertion code or runs negative — which is to say, on most crystal structures — and nothing in the file marks the disagreement. Worse, `label_seq_id` does not mean the same thing in a downloaded mmCIF (an index over the whole entity, unobserved residues included) as in one converted from a PDB (an index over the residues the file holds), so the same number resolves to different residues depending on where the file came from. A number anchored to `label_seq_id` is anchored to the file's history.
+
+Therefore:
+
+- **A tool reads `auth_seq_id`.** When its upstream reads label fields instead, the wrapper translates at the boundary — it does not restate the number in the other numbering and hope. `biotite` defaults to `use_author_fields=True`, which is already right; a library or preset that resolves on label numbering is the wrapper's problem to fix, in the wrapper.
+- **A tool never rewrites `label_seq_id` to make a consumer agree.** That produces a file which looks conformant, disagrees with the RCSB entry of the same code, lies to provenance, and breaks every consumer that trusts the field (entity-structure alignment, sequence-structure mapping, `label_asym_id` chain mapping) — and it cannot represent insertion codes, gaps or negative numbers at all. Corrupting a correct file to accommodate one consumer's convention is the wrong trade.
+- **An error about a residue number names the numbering it resolved against**, and the range in the author numbering too. "Residue 172 is outside 1-162" informs only by luck; "resolved against label_seq_id (1-162); the author numbering is 4-179" names the fault.
 
 #### The Ligand Contract: compounds = chemistry, structures = coordinates
 

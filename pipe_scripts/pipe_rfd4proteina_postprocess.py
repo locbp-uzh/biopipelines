@@ -23,15 +23,21 @@ import json
 import math
 import os
 import sys
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import pandas as pd
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from biopipelines.biopipelines_io import step_id_from_table_path  # noqa: E402
+from biopipelines.sele_utils import list_to_sele  # noqa: E402
 # The CIF to PDB conversion and the sequence reader are shared with RFdiffusion3, which solved the same Biopython column and ligand bond problems.
 from pipe_rfdiffusion3_postprocess import convert_cif_to_pdb, extract_sequence_from_pdb  # noqa: E402
+
+# Upstream annotates every atom of its generated CIF with the conditioning it was built under. The first column names the preserved region a coordinate-conditioned atom came from ('.' when the atom was designed); the second is its coordinate group, kept as the fallback for a build that writes one and not the other.
+CONDITIONED_COLUMNS = ("_atom_site.annotation_src-coordinate-conditioned-region_1_atom",
+                       "_atom_site.condition_CoordinateGroup_1_atom")
+UNCONDITIONED_VALUES = (".", "?", "", "-1", "False", "false")
 
 # Columns of upstream's per-example metrics CSV that are paths or the configuration dump; seed, ckpt_path and ckpt_name stay as the run record.
 DROPPED_PREFIXES = ("generation.",)
@@ -51,6 +57,45 @@ def upstream_id(source_id: str, replicate: int) -> str:
 def locate_generated_cif(run_dir: str, uid: str) -> Optional[str]:
     path = os.path.join(run_dir, "inference_samples", uid, f"{uid}_generated.cif")
     return path if os.path.isfile(path) and os.path.getsize(path) > 0 else None
+
+
+def conditioned_selections(cif_path: str) -> Tuple[str, str]:
+    """(fixed, designed) selections of one design, read off the generated CIF's conditioning annotation.
+
+    Both are chain-aware PyMOL selection strings in the design's own numbering, the numbering its PDB carries, so a downstream fixed/redesigned argument names the right positions without a mapping. A residue counts as fixed when any of its atoms was coordinate-conditioned. Lengths are the sampled ones, which is why this is read from the output rather than parsed from the contig: a preserved segment whose parent has unresolved residues arrives shorter than the contig asks for.
+    """
+    columns: List[str] = []
+    held: Dict[Tuple[str, int], bool] = {}
+    with open(cif_path) as f:
+        for line in f:
+            if line.startswith("_atom_site."):
+                columns.append(line.strip())
+            elif line.startswith(("ATOM", "HETATM")):
+                if not columns:
+                    return "", ""
+                break
+    key = next((c for c in CONDITIONED_COLUMNS if c in columns), None)
+    if key is None or "_atom_site.auth_asym_id" not in columns or "_atom_site.auth_seq_id" not in columns:
+        print(f"WARNING: {os.path.basename(cif_path)} carries no conditioning annotation; 'fixed' and 'designed' stay empty", file=sys.stderr)
+        return "", ""
+    i_key, i_chain, i_seq = (columns.index(key), columns.index("_atom_site.auth_asym_id"),
+                             columns.index("_atom_site.auth_seq_id"))
+    with open(cif_path) as f:
+        for line in f:
+            if not line.startswith(("ATOM", "HETATM")):
+                continue
+            fields = line.split()
+            if len(fields) != len(columns):
+                print(f"WARNING: {os.path.basename(cif_path)} has an atom row of {len(fields)} fields against {len(columns)} columns; 'fixed' and 'designed' stay empty", file=sys.stderr)
+                return "", ""
+            try:
+                residue = (fields[i_chain], int(fields[i_seq]))
+            except ValueError:
+                continue
+            held[residue] = held.get(residue, False) or fields[i_key] not in UNCONDITIONED_VALUES
+    order = sorted(held)
+    return (list_to_sele([r for r in order if held[r]]),
+            list_to_sele([r for r in order if not held[r]]))
 
 
 def read_inference_metrics(run_dir: str) -> Optional[pd.DataFrame]:
@@ -121,7 +166,7 @@ def main():
             source_by_id[oid] = sid
             attempted += 1
             row = {"id": oid, "structures.id": sid, "design": replicate, "cif": "", "pdb": "",
-                   "n_chains": math.nan, "n_residues": math.nan}
+                   "n_chains": math.nan, "n_residues": math.nan, "fixed": "", "designed": ""}
             try:
                 if sid in failed_inputs:
                     raise RuntimeError(f"input preparation failed: {failed_inputs[sid]}")
@@ -140,6 +185,7 @@ def main():
                 row["pdb"] = pdb_path
                 row["n_chains"] = len(chains)
                 row["n_residues"] = sum(len(s) for s in chains.values())
+                row["fixed"], row["designed"] = conditioned_selections(cif)
                 map_rows.append({"id": oid, "file": pdb_path, "structures.id": sid})
                 for chain_id, sequence in chains.items():
                     sequences_rows.append({
@@ -162,8 +208,8 @@ def main():
                  args.metrics_csv, args.local_missing_csv):
         os.makedirs(os.path.dirname(path), exist_ok=True)
 
-    pd.DataFrame(structures_rows, columns=["id", "structures.id", "design", "cif", "pdb", "n_chains", "n_residues"]
-                 ).to_csv(args.structures_csv, index=False)
+    pd.DataFrame(structures_rows, columns=["id", "structures.id", "design", "cif", "pdb", "n_chains", "n_residues",
+                                           "fixed", "designed"]).to_csv(args.structures_csv, index=False)
     pd.DataFrame(map_rows, columns=["id", "file", "structures.id"]).to_csv(args.structures_map_csv, index=False)
     pd.DataFrame(sequences_rows, columns=["id", "design", "structures.id", "source_pdb", "chain", "sequence", "length"]
                  ).to_csv(args.sequences_csv, index=False)

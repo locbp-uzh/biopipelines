@@ -296,10 +296,12 @@ Not implemented as a recipe, reachable only through `conditions` or forwarded ov
 **Tables**:
 - `structures`:
 
-  | id | structures.id | design | cif | pdb | n_chains | n_residues |
-  |----|---------------|--------|-----|-----|----------|------------|
+  | id | structures.id | design | cif | pdb | n_chains | n_residues | fixed | designed |
+  |----|---------------|--------|-----|-----|----------|------------|-------|----------|
 
   `structures.id` is the input structure the design came from, the provenance column named after the `structures` parameter and the same in all three tables. `design` is the replicate number 1..`num_designs`. `cif` is the annotated CIF `rfd4-generate` wrote (kept under `_execution/rfd4/inference_samples/`).
+
+  `fixed` and `designed` are chain-aware selection strings (`"A1-65+A74-107"`) over the design's own numbering — the numbering its PDB carries — so they can be handed straight to a sequence designer: `ProteinMPNN(structures=rfd.streams.structures, fixed=(rfd.tables.structures, "fixed"))`. They are read off the generated CIF's per-atom conditioning annotation, not parsed from the contig, so they report the positions that were actually built: `fixed` are the coordinate-conditioned ones (the contig's preserved segments), `designed` the rest. A preserved segment whose parent has unresolved residues therefore comes out shorter than the contig asks for — `A50-73` on a parent missing 41-54 arrives as 19 positions, not 24 — and these two columns are where that shows. Both are empty for a design that failed, and for one whose CIF carries no conditioning annotation (the step log says so).
 
 - `sequences`:
 

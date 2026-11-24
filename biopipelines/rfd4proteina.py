@@ -322,10 +322,11 @@ class RFD4Proteina(BaseConfig):
             sequences: value-based, one row per polymer chain of each design.
         Chain ids: a run of the contig that holds a preserved segment keeps that segment's chain id, and a run that is only designed gets the first letter no preserved segment holds. In `50-120, /0, A17-131` the binder is chain B and the target stays A; in `150, /0, B386` the designed protein is chain A and the ligand B.
         Tables:
-            structures: id | structures.id | design | cif | pdb | n_chains | n_residues
+            structures: id | structures.id | design | cif | pdb | n_chains | n_residues | fixed | designed
             sequences:  id | design | structures.id | source_pdb | chain | sequence | length
             metrics:    id | structures.id, plus one column per upstream inline metric when `metrics_tags` is set (columns are prefixed by the metric key, e.g. `clash_metrics.frac_atoms_clashing_1p5A`); the run record (`seed`, `ckpt_path`, `ckpt_name`) is kept and the `generation.*` configuration dump is dropped.
             missing:    id | removed_by | kind | cause
+            `fixed` and `designed` are chain-aware selection strings over the design's own numbering, read off the generated CIF's per-atom conditioning annotation: `fixed` are the positions built under coordinate conditioning (the preserved segments of the contig), `designed` the rest. They are the sampled positions, not the contig's request -- a preserved segment whose parent has unresolved residues arrives shorter -- and they are what a downstream sequence designer takes as `fixed=(rfd.tables.structures, "fixed")`.
             In every table `structures.id` is the id of the input structure the design came from (the provenance column named after the `structures` parameter). In `sequences`, `design` is the id of the design, the key the chain rows of one design are grouped by, which is the `id` of that design in `structures` and `metrics`; in `structures`, `design` is the replicate number 1..num_designs.
 
     Requirements:
@@ -358,7 +359,7 @@ class RFD4Proteina(BaseConfig):
     """
 
     TOOL_NAME = "RFD4Proteina"
-    TOOL_VERSION = "1.4"
+    TOOL_VERSION = "1.5"
     # Hydra application: untyped keyword arguments become extra `key=value` overrides.
     FORWARD_UNKNOWN_KWARGS = "hydra"
     # `num_replicates` is upstream's own name; forwarded it would collide with the managed override.
@@ -663,8 +664,8 @@ python "{self.postprocess_py}" \\
             "structures": TableInfo(
                 name="structures",
                 path=self.structures_csv,
-                columns=["id", "structures.id", "design", "cif", "pdb", "n_chains", "n_residues"],
-                description="RFD4-Proteina designs: input structure, replicate, annotated CIF and PDB paths, size",
+                columns=["id", "structures.id", "design", "cif", "pdb", "n_chains", "n_residues", "fixed", "designed"],
+                description="RFD4-Proteina designs: input structure, replicate, annotated CIF and PDB paths, size, and the preserved/designed positions",
             ),
             "sequences": TableInfo(
                 name="sequences",

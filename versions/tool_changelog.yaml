@@ -3022,8 +3022,13 @@ RFD4Proteina:
   - pipe_scripts/pipe_rfd4proteina_inputs.py
   - pipe_scripts/pipe_rfd4proteina_postprocess.py
   - pipe_scripts/pipe_rfd4proteina_weights.py
-  current: "1.4"
+  current: "1.5"
   history:
+  - version: '1.5'
+    date: '2026-11-24'
+    note: >-
+      The structures table gains `fixed` and `designed`, the chain-aware selections of the positions built under coordinate conditioning and of the rest, read off the generated CIF's per-atom annotation. Every other generator in the catalog declares them, and without them a downstream sequence designer had no way to hold the preserved motif. They report the sampled positions rather than the contig's request, so a preserved segment whose parent has unresolved residues shows up shorter where it happens.
+      An input CIF whose label numbering is not its author numbering is now re-expressed through a PDB before it is handed upstream. Upstream resolves the contig against label_seq_id while a contig is written in the author numbering, so such a CIF resolved every preserved segment against the wrong residues; AtomWorks was measured to carry a PDB's numbering into both fields and to renumber a CIF from its label column. A CIF that demonstrates no disagreement, or declares neither column, is untouched. Upstream's complaint that a segment runs outside a chain now also names the author range, which is the range the contig is written in.
   - version: '1.4'
     date: '2026-10-31'
     note: >-
