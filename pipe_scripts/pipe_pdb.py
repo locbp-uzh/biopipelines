@@ -204,6 +204,7 @@ def convert_pdb_to_cif(pdb_content: str) -> str:
         io = MMCIFIO()
         io.set_structure(structure)
         io.save(cif_path)
+        _label_seq_from_author(cif_path)
 
         with open(cif_path, 'r') as f:
             cif_content = f.read()
@@ -217,6 +218,29 @@ def convert_pdb_to_cif(pdb_content: str) -> str:
         if os.path.exists(pdb_path):
             os.unlink(pdb_path)
         raise Exception(f"PDB to CIF conversion failed: {str(e)}")
+
+
+def _label_seq_from_author(cif_path: str) -> None:
+    """Set label_seq_id to auth_seq_id in a BioPython-written mmCIF, in place.
+
+    MMCIFIO numbers label_seq_id 1..N over the residues present, dropping the author numbering and its gaps; readers that use label fields (AtomWorks, biotite with use_author_fields=False) then address the wrong residues. An insertion code cannot be carried by an integer label, so such a structure is refused rather than renumbered.
+    """
+    from Bio.PDB import MMCIFIO
+    from Bio.PDB.MMCIF2Dict import MMCIF2Dict
+
+    d = MMCIF2Dict(cif_path)
+    label = d["_atom_site.label_seq_id"]
+    auth = d["_atom_site.auth_seq_id"]
+    icode = d.get("_atom_site.pdbx_PDB_ins_code", ["?"] * len(label))
+    chains = d["_atom_site.auth_asym_id"]
+    inserted = sorted({f"{chains[i]}{auth[i]}{icode[i]}" for i in range(len(label))
+                       if label[i] not in (".", "?") and icode[i] not in (".", "?", "")})
+    if inserted:
+        raise ValueError(f"residues with insertion codes ({', '.join(inserted[:10])}) cannot keep their author numbering in label_seq_id; refusing to renumber them. Keep the PDB format.")
+    d["_atom_site.label_seq_id"] = [a if l not in (".", "?") else l for l, a in zip(label, auth)]
+    io = MMCIFIO()
+    io.set_dict(d)
+    io.save(cif_path)
 
 
 def build_rename_mapping(operations: List[Dict[str, Any]]) -> Dict[str, str]:
@@ -526,55 +550,64 @@ def apply_remove_operation(content: str, format: str, selection, structure_id: O
                 return True
         return False
 
-    # Two passes: first collect the serials of removed atoms so dependent
-    # records (CONECT, ANISOU) that reference them can be dropped too.
-    removed_serials = set()
-    for line in content.split('\n'):
-        if line.startswith(("ATOM", "HETATM")) and _is_removed_atom(line):
-            serial = line[6:11].strip()
-            if serial:
-                removed_serials.add(serial)
-
     kept, removed = [], 0
     for line in content.split('\n'):
-        if line.startswith(("ATOM", "HETATM")):
-            if _is_removed_atom(line):
-                removed += 1
-                continue
-        elif line.startswith("ANISOU"):
-            # ANISOU shares its atom's serial; drop it when the atom is gone.
-            if line[6:11].strip() in removed_serials:
-                continue
-        elif line.startswith("CONECT"):
-            # CONECT lists bonded atom serials in 5-col fields from col 7 on.
-            refs = [line[i:i + 5].strip() for i in range(6, len(line.rstrip()), 5)]
-            refs = [r for r in refs if r]
-            if any(r in removed_serials for r in refs):
-                kept_refs = [r for r in refs if r not in removed_serials]
-                # Drop the record if its base atom is gone, or if fewer than two
-                # serials remain (a CONECT needs the base plus >=1 bonded partner;
-                # a lone base records no bond). Otherwise rewrite without dead refs.
-                if refs[0] in removed_serials or len(kept_refs) < 2:
-                    continue
-                line = "CONECT" + "".join(f"{r:>5}" for r in kept_refs)
-        elif line.startswith("LINK"):
-            # LINK names two residues by (resname, chain, resseq) at cols 18-27
-            # and 48-57. Drop the record if either endpoint was removed.
-            def _link_removed(rname, chain, resnum):
-                if rname.upper() in names:
-                    return True
-                try:
-                    return _in_range(chain, int(resnum))
-                except ValueError:
-                    return False
-            r1 = _link_removed(line[17:20].strip(), line[21:22].strip(), line[22:26].strip())
-            r2 = _link_removed(line[47:50].strip(), line[51:52].strip(), line[52:56].strip())
-            if r1 or r2:
-                continue
+        if line.startswith(("ATOM", "HETATM")) and _is_removed_atom(line):
+            removed += 1
+            continue
         kept.append(line)
 
     het_note = "ATOM+HETATM" if remove_hetatm else "ATOM only"
     print(f"  Removed {removed} atoms ({het_note}) matching selection '{sel}'")
+    return prune_dangling_records('\n'.join(kept))
+
+
+def prune_dangling_records(content: str) -> str:
+    """Drop or rewrite ANISOU/CONECT/LINK/SSBOND/SITE records naming atoms or residues no longer in the file; serials are kept, so survivors stay valid as written."""
+    lines = content.split('\n')
+    serials, atoms, residues = set(), set(), set()
+    for l in lines:
+        if l.startswith(("ATOM", "HETATM")):
+            l = l.ljust(27)
+            serials.add(l[6:11].strip())
+            res = (l[21], l[22:26].strip(), l[26].strip())
+            residues.add(res)
+            atoms.add((l[12:16].strip(),) + res)
+
+    def _res(l, chain_col, seq_start):
+        l = l.ljust(seq_start + 5)
+        return (l[chain_col], l[seq_start:seq_start + 4].strip(), l[seq_start + 4].strip())
+
+    # SITE lists up to four residues per line (resname, chain, resseq, icode) from col 19, 11 cols apart.
+    dead_sites = set()
+    for l in lines:
+        if l.startswith("SITE"):
+            for start in range(18, len(l.rstrip()), 11):
+                if l[start:start + 3].strip() and _res(l, start + 4, start + 5) not in residues:
+                    dead_sites.add(l[11:14])
+
+    kept = []
+    for l in lines:
+        if l.startswith("ANISOU"):
+            if l[6:11].strip() not in serials:
+                continue
+        elif l.startswith("CONECT"):
+            refs = [r for r in (l[i:i + 5].strip() for i in range(6, len(l.rstrip()), 5)) if r]
+            if any(r not in serials for r in refs):
+                refs = [refs[0]] + [r for r in refs[1:] if r in serials] if refs and refs[0] in serials else []
+                if len(refs) < 2:
+                    continue
+                l = "CONECT" + "".join(f"{r:>5}" for r in refs)
+        elif l.startswith("LINK"):
+            ends = ((l[12:16].strip(),) + _res(l, 21, 22), (l[42:46].strip(),) + _res(l, 51, 52))
+            if any(e not in atoms for e in ends):
+                continue
+        elif l.startswith("SSBOND"):
+            if _res(l, 15, 17) not in residues or _res(l, 29, 31) not in residues:
+                continue
+        elif l.startswith("SITE") and l[11:14] in dead_sites:
+            continue
+        kept.append(l)
     return '\n'.join(kept)
 
 
@@ -862,7 +895,7 @@ def remove_waters_from_content(content: str, format: str) -> str:
                 continue  # Skip water lines
         filtered_lines.append(line)
 
-    return '\n'.join(filtered_lines)
+    return prune_dangling_records('\n'.join(filtered_lines))
 
 
 def filter_chain_from_content(content: str, format: str, chain: str) -> str:
@@ -887,7 +920,7 @@ def filter_chain_from_content(content: str, format: str, chain: str) -> str:
                     continue
             filtered_lines.append(line)
 
-        return '\n'.join(filtered_lines)
+        return prune_dangling_records('\n'.join(filtered_lines))
 
     elif format == "cif":
         # CIF _atom_site lines are whitespace-delimited.

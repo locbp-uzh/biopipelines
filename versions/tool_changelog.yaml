@@ -1894,8 +1894,12 @@ PDB:
   files:
   - biopipelines/pdb.py
   - pipe_scripts/pipe_pdb.py
-  current: "1.6"
+  current: "1.7"
   history:
+  - version: '1.7'
+    date: '2026-11-23'
+    note: >-
+      Filtering a chain or removing waters no longer leaves CONECT, LINK, SSBOND, SITE or ANISOU records that name the deleted atoms; a bond-reading parser (AtomWorks, biotite with bonds) failed on the unknown serial, or bonded unrelated atoms. PDB-to-mmCIF conversion now writes label_seq_id equal to auth_seq_id instead of renumbering from 1, and refuses a structure with insertion codes rather than renumber it.
   - version: '1.6'
     date: '2026-09-23'
     note: >-

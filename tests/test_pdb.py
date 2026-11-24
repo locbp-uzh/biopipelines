@@ -856,6 +856,69 @@ def test_apply_remove_operation_drops_dependent_records(record_case):
     assert sum(1 for l in lines if l.startswith("HETATM") and pp.field_res_name(l) == "STI") == 2
 
 
+def test_chain_filter_prunes_dangling_connectivity(record_case):
+    """Filtering to one chain drops CONECT/LINK/SSBOND/SITE records that name the removed chain, so every CONECT serial is an atom of the file."""
+    pp = _load_pipe_pdb()
+    link_a = "LINK         SG  CYS A   1                ZN    ZN A 180     1555   1555  2.3"
+    pdb = "\n".join([
+        "SSBOND   1 CYS A    1    CYS B    1                          1555   1555  2.0",
+        "SITE     1 AC1  1 CYS A   1",
+        "SITE     1 AC2  1 CYS B   1",
+        "ATOM      1  SG  CYS A   1      11.0  11.0  11.0  1.00  0.00           S",
+        "HETATM    2 ZN    ZN A 180      12.0  11.0  11.0  1.00  0.00          ZN",
+        "ATOM      3  SG  CYS B   1      21.0  11.0  11.0  1.00  0.00           S",
+        "HETATM    4 ZN    ZN B 180      22.0  11.0  11.0  1.00  0.00          ZN",
+        link_a,
+        "LINK         SG  CYS B   1                ZN    ZN B 180     1555   1555  2.3",
+        "CONECT    1    2",
+        "CONECT    2    1    4",
+        "CONECT    3    4",
+        "CONECT    4    3",
+    ])
+    out = pp.filter_chain_from_content(pdb, "pdb", "A")
+    lines = out.split("\n")
+    serials = {l[6:11].strip() for l in lines if l.startswith(("ATOM", "HETATM"))}
+    conects = [l for l in lines if l.startswith("CONECT")]
+    refs = {l[i:i + 5].strip() for l in conects for i in range(6, len(l.rstrip()), 5)} - {""}
+    record_case(input="filter_chain_from_content(dimer with Zn sites, 'A')",
+                expected="CONECT 1-2 and 2-1 only; chain-A LINK and SITE kept; SSBOND gone", actual=out)
+    assert refs <= serials
+    assert [l.split() for l in conects] == [["CONECT", "1", "2"], ["CONECT", "2", "1"]]
+    assert [l for l in lines if l.startswith("LINK")] == [link_a]
+    assert [l[11:14] for l in lines if l.startswith("SITE")] == ["AC1"]
+    assert not any(l.startswith("SSBOND") for l in lines)
+
+
+def test_pdb_to_cif_keeps_author_numbering(record_case):
+    """convert_pdb_to_cif writes label_seq_id equal to auth_seq_id, gaps included, instead of renumbering from 1."""
+    pp = _load_pipe_pdb()
+    pdb = "\n".join([
+        "ATOM      1  CA  ALA A   7       0.000   0.000   0.000  1.00  0.00           C",
+        "ATOM      2  CA  GLY A   8       3.800   0.000   0.000  1.00  0.00           C",
+        "ATOM      3  CA  SER A  55       7.600   0.000   0.000  1.00  0.00           C",
+        "END",
+    ])
+    cif = pp.convert_pdb_to_cif(pdb)
+    header = [l.strip() for l in cif.split("\n") if l.startswith("_atom_site.")]
+    rows = [l.split() for l in cif.split("\n") if l.startswith("ATOM")]
+    label = [r[header.index("_atom_site.label_seq_id")] for r in rows]
+    auth = [r[header.index("_atom_site.auth_seq_id")] for r in rows]
+    record_case(input="convert_pdb_to_cif(residues 7, 8, 55)", expected=["7", "8", "55"], actual=label)
+    assert label == auth == ["7", "8", "55"]
+
+
+def test_pdb_to_cif_refuses_insertion_codes():
+    """An insertion code cannot live in an integer label_seq_id, so the conversion refuses instead of renumbering."""
+    pp = _load_pipe_pdb()
+    pdb = "\n".join([
+        "ATOM      1  CA  ALA A  52       0.000   0.000   0.000  1.00  0.00           C",
+        "ATOM      2  CA  GLY A  52A      3.800   0.000   0.000  1.00  0.00           C",
+        "END",
+    ])
+    with pytest.raises(Exception, match="A52A"):
+        pp.convert_pdb_to_cif(pdb)
+
+
 def test_upstream_map_is_authoritative_id_set(tmp_path, record_case):
     """A filtered upstream (Panda/Pool) declares its PRE-filter ids, so expanding the
     declared pattern hands PDB every id the filter dropped. Each resolves to a file that

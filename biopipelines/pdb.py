@@ -173,7 +173,7 @@ class PDB(BaseConfig):
     """
 
     TOOL_NAME = "PDB"
-    TOOL_VERSION = "1.6"
+    TOOL_VERSION = "1.7"
 
     @classmethod
     def _install_script(cls, folders, env_manager="mamba", force_reinstall=False, **kwargs):

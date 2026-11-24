@@ -104,7 +104,7 @@ and the 2 base-class scaffolding entries (`base`, `install`) are excluded.
 | 92 | CompoundLibrary           | Inputs & I/O                   | 1.0 | `biopipelines/compound_library.py` |
 | 93 | Ligand                    | Inputs & I/O                   | 1.5 | `biopipelines/ligand.py` |
 | 94 | Load | Inputs & I/O | 1.8 | `biopipelines/load.py` |
-| 95 | PDB | Inputs & I/O                   | 1.6 | `biopipelines/pdb.py` |
+| 95 | PDB | Inputs & I/O                   | 1.7 | `biopipelines/pdb.py` |
 | 96 | Plot                      | Inputs & I/O                   | 1.0 | `biopipelines/plot.py` |
 | 97 | PyMOL | Inputs & I/O                   | 2.1 | `biopipelines/pymol.py` |
 | 98 | Scripting | Inputs & I/O                   | 1.5 | `biopipelines/scripting.py` |

@@ -339,7 +339,7 @@ Fetches protein structures with priority: `local_folder` → `pdbs/` → RCSB do
 **Parameters**:
 - `pdbs`: str | List[str] - PDB IDs or folder path
 - `ids`: str | List[str] = None - Custom IDs (defaults to pdbs)
-- `convert`: str = None - Target format to convert to ("pdb", "cif", or None). When None, no conversion is performed: structures are kept in whatever format they are found locally or downloaded from RCSB. The structures stream will have format "pdb|cif".
+- `convert`: str = None - Target format to convert to ("pdb", "cif", or None). When None, no conversion is performed: structures are kept in whatever format they are found locally or downloaded from RCSB. The structures stream will have format "pdb|cif". A PDB converted to mmCIF keeps its author numbering in `label_seq_id` as well as `auth_seq_id`, so readers that use label fields (AtomWorks, RFD4-Proteina) see the same residue numbers; a structure with insertion codes is refused rather than renumbered. Filtering a chain or removing waters or residues also drops the CONECT, LINK, SSBOND, SITE and ANISOU records that named the deleted atoms.
 - `local_folder`: str = None - Check first before pdbs/
 - `biological_assembly`: bool = False - Download biological assembly
 - `remove_waters`: bool = True - Remove water molecules

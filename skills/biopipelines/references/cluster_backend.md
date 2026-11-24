@@ -99,6 +99,8 @@ ssh s3it "scancel <jobid>"
 
 `<RunTime>` is `<Job>_NNN/RunTime`, alongside `<Job>_NNN/Logs` (per-tool `<NNN>_<ToolName>.log` files) and the `<NNN>_<ToolName>_COMPLETED` / `_FAILED` / `_WARNING` completion markers, which sit directly in `<Job>_NNN/`.
 
+**Reproduce structure-parsing errors on a compute node, not the login node.** On the S3IT login node, biotite's CCD load (AtomWorks, RFD4-Proteina, Boltz2) dies with `MemoryError` and OpenBLAS cannot start its threads under `RLIMIT_NPROC 256`, so the error seen there is not the run's. Use `srun` for a short interactive job, or at least set `OPENBLAS_NUM_THREADS=1`.
+
 ## Logging
 
 A run's operational log lives **with the run**, not in a dated session file: `<Job>_NNN/_operations.jsonl`, alongside `Logs/` and the completion markers. It records what was done to that run — submitted, resubmitted, cancelled, fetched — so the record travels with the results when they are copied off the cluster, and exists identically on Colab and container backends.
