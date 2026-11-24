@@ -889,36 +889,6 @@ def test_chain_filter_prunes_dangling_connectivity(record_case):
     assert not any(l.startswith("SSBOND") for l in lines)
 
 
-def test_pdb_to_cif_keeps_author_numbering(record_case):
-    """convert_pdb_to_cif writes label_seq_id equal to auth_seq_id, gaps included, instead of renumbering from 1."""
-    pp = _load_pipe_pdb()
-    pdb = "\n".join([
-        "ATOM      1  CA  ALA A   7       0.000   0.000   0.000  1.00  0.00           C",
-        "ATOM      2  CA  GLY A   8       3.800   0.000   0.000  1.00  0.00           C",
-        "ATOM      3  CA  SER A  55       7.600   0.000   0.000  1.00  0.00           C",
-        "END",
-    ])
-    cif = pp.convert_pdb_to_cif(pdb)
-    header = [l.strip() for l in cif.split("\n") if l.startswith("_atom_site.")]
-    rows = [l.split() for l in cif.split("\n") if l.startswith("ATOM")]
-    label = [r[header.index("_atom_site.label_seq_id")] for r in rows]
-    auth = [r[header.index("_atom_site.auth_seq_id")] for r in rows]
-    record_case(input="convert_pdb_to_cif(residues 7, 8, 55)", expected=["7", "8", "55"], actual=label)
-    assert label == auth == ["7", "8", "55"]
-
-
-def test_pdb_to_cif_refuses_insertion_codes():
-    """An insertion code cannot live in an integer label_seq_id, so the conversion refuses instead of renumbering."""
-    pp = _load_pipe_pdb()
-    pdb = "\n".join([
-        "ATOM      1  CA  ALA A  52       0.000   0.000   0.000  1.00  0.00           C",
-        "ATOM      2  CA  GLY A  52A      3.800   0.000   0.000  1.00  0.00           C",
-        "END",
-    ])
-    with pytest.raises(Exception, match="A52A"):
-        pp.convert_pdb_to_cif(pdb)
-
-
 def test_upstream_map_is_authoritative_id_set(tmp_path, record_case):
     """A filtered upstream (Panda/Pool) declares its PRE-filter ids, so expanding the
     declared pattern hands PDB every id the filter dropped. Each resolves to a file that

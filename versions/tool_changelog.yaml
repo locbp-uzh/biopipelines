@@ -1894,8 +1894,12 @@ PDB:
   files:
   - biopipelines/pdb.py
   - pipe_scripts/pipe_pdb.py
-  current: "1.7"
+  current: "1.8"
   history:
+  - version: '1.8'
+    date: '2026-11-24'
+    note: >-
+      The label_seq_id rewrite of 1.7 is withdrawn. A converted mmCIF was already conformant: label_seq_id is by specification an index over the entity's canonical sequence and auth_seq_id carried the author numbering intact, so nothing was lost; overwriting the field would make the file disagree with the RCSB entry of the same code and break every consumer that trusts the contract, and it cannot represent insertion codes or gaps at all. The CONECT/LINK/SSBOND/SITE pruning of 1.7 stands.
   - version: '1.7'
     date: '2026-11-23'
     note: >-

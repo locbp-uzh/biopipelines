@@ -204,7 +204,6 @@ def convert_pdb_to_cif(pdb_content: str) -> str:
         io = MMCIFIO()
         io.set_structure(structure)
         io.save(cif_path)
-        _label_seq_from_author(cif_path)
 
         with open(cif_path, 'r') as f:
             cif_content = f.read()
@@ -218,29 +217,6 @@ def convert_pdb_to_cif(pdb_content: str) -> str:
         if os.path.exists(pdb_path):
             os.unlink(pdb_path)
         raise Exception(f"PDB to CIF conversion failed: {str(e)}")
-
-
-def _label_seq_from_author(cif_path: str) -> None:
-    """Set label_seq_id to auth_seq_id in a BioPython-written mmCIF, in place.
-
-    MMCIFIO numbers label_seq_id 1..N over the residues present, dropping the author numbering and its gaps; readers that use label fields (AtomWorks, biotite with use_author_fields=False) then address the wrong residues. An insertion code cannot be carried by an integer label, so such a structure is refused rather than renumbered.
-    """
-    from Bio.PDB import MMCIFIO
-    from Bio.PDB.MMCIF2Dict import MMCIF2Dict
-
-    d = MMCIF2Dict(cif_path)
-    label = d["_atom_site.label_seq_id"]
-    auth = d["_atom_site.auth_seq_id"]
-    icode = d.get("_atom_site.pdbx_PDB_ins_code", ["?"] * len(label))
-    chains = d["_atom_site.auth_asym_id"]
-    inserted = sorted({f"{chains[i]}{auth[i]}{icode[i]}" for i in range(len(label))
-                       if label[i] not in (".", "?") and icode[i] not in (".", "?", "")})
-    if inserted:
-        raise ValueError(f"residues with insertion codes ({', '.join(inserted[:10])}) cannot keep their author numbering in label_seq_id; refusing to renumber them. Keep the PDB format.")
-    d["_atom_site.label_seq_id"] = [a if l not in (".", "?") else l for l, a in zip(label, auth)]
-    io = MMCIFIO()
-    io.set_dict(d)
-    io.save(cif_path)
 
 
 def build_rename_mapping(operations: List[Dict[str, Any]]) -> Dict[str, str]:
