@@ -124,7 +124,7 @@ class Load(BaseConfig):
 
     # Tool identification
     TOOL_NAME = "Load"
-    TOOL_VERSION = "1.8"
+    TOOL_VERSION = "1.9"
 
     @classmethod
     def _install_script(cls, folders, env_manager="mamba", force_reinstall=False, **kwargs):
@@ -134,7 +134,8 @@ touch "$INSTALL_SUCCESS"
 echo "=== Load ready ==="
 """
 
-    def __init__(self, path: str, filter = None, validate_files: bool = True, **kwargs):
+    def __init__(self, path: str, filter = None, validate_files: bool = True,
+                 drop: Optional[Union[str, List[str]]] = None, **kwargs):
         """
         Initialize Load tool.
 
@@ -143,6 +144,8 @@ echo "=== Load ready ==="
             filter: Optional filter result (ToolOutput from Filter tool) to only load specific IDs
             validate_files: Resolve every stream against its map_table, narrowing its ids to the rows the map lists (a stream with no files included), and check that the referenced files exist.
                 With False the ids propagate as declared.
+            drop: Stream name(s) to leave out, for a stream whose files were deliberately not brought along with the folder.
+                A dropped stream is not declared by this step, so it is neither checked for completion nor offered downstream.
             **kwargs: Additional parameters for BaseConfig
 
         Output:
@@ -153,6 +156,7 @@ echo "=== Load ready ==="
         self.result_file = os.path.join(self.tool_folder, ".expected_outputs.json")
         self.filter_input = filter
         self.validate_files = validate_files
+        self.drop = [drop] if isinstance(drop, str) else list(drop or [])
         self.loaded_result = None
         self.missing_files = []
         self.unresolved_streams = []
@@ -220,8 +224,10 @@ echo "=== Load ready ==="
 
         self.original_tool_name = self.loaded_result['tool_name']
 
-        # Rebase paths if the folder has been moved
         output_structure = self.loaded_result['output_structure']
+        self._drop_streams(output_structure)
+
+        # Rebase paths if the folder has been moved
         old_output_folder = output_structure.get('output_folder', '')
         if old_output_folder and os.path.normpath(old_output_folder) != os.path.normpath(self.tool_folder):
             # The folder was moved — rebase all paths
@@ -236,6 +242,21 @@ echo "=== Load ready ==="
             self._path_rebase = (old_prefix, new_prefix)
             self._rebased_map_tables = set()
             self._rebase_map_tables(output_structure, old_prefix, new_prefix)
+
+    def _drop_streams(self, output_structure: Dict[str, Any]):
+        """Remove the streams named in ``drop`` from the loaded declaration."""
+        streams = sorted(k for k, v in output_structure.items()
+                         if k not in ('tables', 'output_folder') and self._is_datastream_dict(v))
+        unknown = [name for name in self.drop if name not in streams]
+        if unknown:
+            raise ValueError(
+                f"Load: drop names {unknown}, which {self.original_tool_name} in "
+                f"{self.tool_folder} does not declare as a stream. "
+                f"Its streams are: {streams}")
+        for name in self.drop:
+            del output_structure[name]
+        if self.drop:
+            print(f"Load: dropped stream(s) {self.drop} — not declared by this step")
 
     def _detect_completion_status(self):
         """Read the step's COMPLETED/FAILED marker, if the producer left one.
@@ -1309,6 +1330,7 @@ echo "Files loaded from {original_tool} are ready for use"
                 f"Original order: {execution_order}",
                 f"Tool folder: {self.tool_folder}",
                 f"File validation: {'enabled' if self.validate_files else 'disabled'}",
+                f"Dropped streams: {', '.join(self.drop) if self.drop else 'none'}",
                 f"Completion marker: {self.completion_status or 'none found'}",
                 f"Pending: {'yes' if self.pending else 'no'}",
             ])
@@ -1371,6 +1393,7 @@ echo "Files loaded from {original_tool} are ready for use"
             "load_params": {
                 "tool_folder": self.tool_folder,
                 "validate_files": self.validate_files,
+                "drop": list(self.drop),
                 "original_tool_name": self.original_tool_name,
                 "missing_files_count": len(self.missing_files) if self.missing_files else 0,
                 "unresolved_streams_count": len(self.unresolved_streams) if self.unresolved_streams else 0

@@ -277,6 +277,7 @@ Reload previously produced pipeline outputs back into a run.
 - `path`: str - Path to the tool's output folder (the one holding `.expected_outputs.json`)
 - `filter`: str = None - Pandas query filter
 - `validate_files`: bool = True - Resolve streams against their map_table and check file existence
+- `drop`: str | List[str] = None - Stream name(s) to leave out, for a stream whose files were deliberately not brought along with the folder
 
 ```python
 from biopipelines.load import Load
@@ -292,6 +293,8 @@ With `validate_files=True` (the default), each file-based stream is resolved thr
 A stream with no files (value-based, such as ProteinMPNN's `sequences` and `designs`) is narrowed the same way, and drops the ids `tables/missing.csv` excuses. Its map_table is the only record of what it holds, so a batch cut from a finished step by copying the folder and narrowing the tables (the manifest left whole) loads as the batch: a tool that declares its outputs from the stream's ids (`AlphaFold`, `Boltz2`, `ESMFold`, `DNAEncoder`, and `Pool`, which sums them over its runs) declares only what the batch holds, and its completion check no longer waits for the rest of the producer's designs. The new ids are the declared ids that the map_table lists, in declared order, as an explicit list; a map_table row the declaration does not name never adds an id. A map_table that lists none of the declared ids is keyed in another id space and is ignored (the declared ids stay, with a warning), and one with zero rows means the step produced nothing. `recovery_summary()` names these streams like any other. A pending step is not narrowed.
 
 With `validate_files=False` nothing is resolved: ids propagate exactly as declared, including compact patterns. Downstream tools must then consume `tables/missing.csv` to excuse ids that were never produced.
+
+A folder copied to another machine without one of its streams still declares it, and the Load step's completion check looks for every declared file whatever `validate_files` says, so the step ends FAILED with its other streams intact. Name the stream in `drop` to leave it out: `Load("/path/to/job/004_AlphaFold", drop="msas")`. A dropped stream is not declared by the Load step, so it is neither checked nor offered downstream, and a name the folder does not declare as a stream is refused with the list of those it does.
 
 A step that has not run yet can be loaded too. Its `.expected_outputs.json` exists from configuration time, but it has no `_COMPLETED`/`_FAILED` marker; such a folder (at its original path) is `pending`, and its declared ids pass downstream unreconciled, to be resolved against the map_table when the consumers execute. The pipeline must wait for the producer, for example with `Dependencies()`:
 
