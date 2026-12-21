@@ -36,6 +36,22 @@ import urllib.request
 from typing import Dict, Any, List, Optional, Tuple
 
 
+def runtime_root():
+    package = os.path.dirname(os.path.abspath(__file__))
+    bundled = os.path.join(package, "_runtime")
+    return bundled if os.path.isfile(os.path.join(bundled, "config.local.yaml")) else os.path.dirname(package)
+
+
+def config_root():
+    """An explicit site directory replaces config lookup, never the installed runtime."""
+    directory = os.environ.get("BIOPIPELINES_CONFIG_DIR")
+    if not directory:
+        return runtime_root()
+    if not os.path.isabs(directory):
+        raise RuntimeError("BIOPIPELINES_CONFIG_DIR must be an absolute directory")
+    return os.path.normpath(directory)
+
+
 def backup_file(path) -> str:
     """Copy ``path`` to a timestamped ``<path>.<YYYYMMDD-HHMMSS>.bak`` and
     return the backup path.
@@ -176,7 +192,7 @@ def _autodetect_variant_with_source() -> Tuple[str, str]:
     except ImportError:
         pass
 
-    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    repo_root = config_root()
     try:
         found, matches, current_user = _scan_variants(repo_root)
     except ImportError:
@@ -299,9 +315,7 @@ class ConfigManager:
         Returns:
             Absolute path to `config.<variant>.yaml` in the repository root.
         """
-        # Get repository root (assumes this file is in biopipelines/)
-        script_dir = os.path.dirname(os.path.abspath(__file__))
-        repo_root = os.path.dirname(script_dir)
+        repo_root = config_root()
 
         if variant is None:
             variant = cls._variant or cls._detect_variant()
@@ -321,7 +335,7 @@ class ConfigManager:
         d, name = os.path.split(base)
         return os.path.join(d, f".{name}")
 
-    def _load_config(self) -> Dict[str, Any]:
+    def _load_config(self, variant=None) -> Dict[str, Any]:
         """
         Load configuration from `config.<variant>.yaml`.
 
@@ -332,7 +346,7 @@ class ConfigManager:
             FileNotFoundError: If the config file doesn't exist
             ValueError: If the config file is invalid
         """
-        config_path = self._get_config_path()
+        config_path = self._get_config_path(variant)
         config_name = os.path.basename(config_path)
 
         if not os.path.exists(config_path):
@@ -347,7 +361,7 @@ class ConfigManager:
                 config = yaml.safe_load(f) or {}
 
             # Deep-merge the gitignored user overlay onto the committed base.
-            overlay_path = self._get_overlay_path()
+            overlay_path = self._get_overlay_path(variant)
             if os.path.exists(overlay_path):
                 with open(overlay_path, 'r') as f:
                     overlay = yaml.safe_load(f) or {}
@@ -466,6 +480,9 @@ class ConfigManager:
                         f"{config_name}: machine.{key}.name={name!r} is "
                         f"not allowed. Must be one of {allowed}."
                     )
+                if key == "env_manager" and "installer" in block:
+                    if name != "venv" or block["installer"] not in ("pip", "uv"):
+                        raise ValueError("installer requires name: venv and must be pip or uv")
                 init_lines = block.get('init') or []
                 if not isinstance(init_lines, list):
                     raise ValueError(
@@ -547,7 +564,7 @@ class ConfigManager:
         are created.
         """
         import re
-        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        repo_root = runtime_root()
         try:
             username = getpass.getuser()
         except Exception:
@@ -678,6 +695,11 @@ class ConfigManager:
     def get_env_manager(self) -> str:
         """Get configured environment manager ("mamba", "conda", "micromamba", "pip")."""
         return self._machine_block('env_manager')['name']
+
+    def get_venv_installer(self):
+        if self.get_env_manager() == "venv":
+            return self._machine_block("env_manager").get("installer", "pip")
+        return None
 
     def get_env_manager_init(self) -> List[str]:
         """Raw bash lines that activate the env-manager shell hook.

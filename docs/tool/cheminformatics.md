@@ -2,7 +2,7 @@
 
 [← Back to Tool Reference](../tool_reference.md)
 
-These tools work on the *chemistry* of small molecules: converting molecule files between formats, building 3-D coordinates, computing descriptors, planning syntheses, and generating new molecules. They read a **compounds** stream (the SMILES/codes a `Ligand` or `CompoundLibrary` carries) and may also read or write a **structures** stream (the actual coordinate files). See [The Ligand Contract](../developer_manual.md#the-ligand-contract-compounds--chemistry-structures--coordinates) for why chemistry and coordinates live in two separate streams.
+These tools work on the *chemistry* of small molecules: converting molecule files between formats, building 3-D coordinates, computing descriptors, planning syntheses, and generating new molecules. They read a **compounds** stream (the SMILES/codes a `Ligand` or `CompoundLibrary` carries) and may also read or write a **structures** stream (the actual coordinate files). See [The Ligand Contract](../developer_manual.md#the-ligand-contract-compounds-chemistry-structures-coordinates) for why chemistry and coordinates live in two separate streams.
 
 ---
 

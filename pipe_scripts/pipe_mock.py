@@ -39,7 +39,7 @@ def _expand_range_or_set(pattern):
     """Expand <a..b> or <A B C>. Returns list of strings."""
     import re
 
-    m = re.search(r"<([^<>\[\]]+)>", pattern)
+    m = next((m for m in re.finditer(r"\[[^\]]*\]|<([^<>\[\]]+)>", pattern) if m.group(1)), None)
     if not m:
         return [pattern]
     token = m.group(1)
@@ -88,7 +88,8 @@ def _resolve_parent_ids(cfg):
     """
     sources = cfg.get("source_streams") or []
     if not sources:
-        return list(cfg["parent_ids"]), []
+        # Portable profile environments may contain just the Python standard library.
+        return [item for key in cfg["parent_ids"] for item in _expand_range_or_set(key)], []
 
     sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from biopipelines.combinatorics import predict_single_output_id, predict_single_provenance

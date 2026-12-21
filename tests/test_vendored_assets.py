@@ -4,7 +4,7 @@
 so the run page and `bp-visualize` work with no network. Two ways that breaks
 silently: the bytes change (an end-of-line translation on a Windows checkout,
 or an unrecorded upgrade), and the file does not ship at all, which only shows
-up in a non-editable install -- CI installs with `-e`, so CI cannot see it.
+up in a non-editable install from a wheel.
 """
 from __future__ import annotations
 
@@ -63,10 +63,12 @@ def test_renderers_are_declared_as_a_package():
     clone and from site-packages.
     """
     pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert "[tool.setuptools.package-data]" in pyproject
-    assert '"biopipelines.renderers" = ["vendor/*"]' in pyproject, (
-        "the vendored blob is not package data"
-    )
+    try:
+        import tomllib
+    except ImportError:  # Python 3.10, installed with pytest
+        import tomli as tomllib
+    data = tomllib.loads(pyproject)["tool"]["setuptools"]["package-data"]
+    assert {"vendor/*", "review.html"} <= set(data["biopipelines.renderers"])
     assert (REPO_ROOT / "biopipelines" / "renderers" / "__init__.py").is_file(), (
         "packages.find cannot see a directory with no __init__.py"
     )

@@ -1029,6 +1029,29 @@ class MsaLookup:
             if sequence:
                 self._sequence.setdefault(sequence, path)
 
+    @staticmethod
+    def select_rows(rows, ids):
+        """Keep one distinct source row per requested id, in request order."""
+        exact, provenance, legacy = {}, {}, {}
+        for index, row in enumerate(rows):
+            key = row["id"]
+            exact.setdefault(key, []).append(index)
+            parent = row.get(MSA_PROVENANCE_COLUMN)
+            if parent:
+                provenance.setdefault(parent, []).append(index)
+            if key.endswith(LEGACY_MSA_SUFFIX):
+                legacy.setdefault(key[:-len(LEGACY_MSA_SUFFIX)], []).append(index)
+        used = set()
+        result = []
+        for key in ids:
+            matches = exact.get(key) or provenance.get(key) or legacy.get(key, [])
+            if len(matches) > 1 or used.intersection(matches):
+                raise ValueError(f"Duplicate or ambiguous MSA id: {key}")
+            used.update(matches)
+            row = rows[matches[0]] if matches else {"file": ""}
+            result.append({**row, "id": key})
+        return result
+
     @classmethod
     def load(cls, msas: Union[str, Dict]) -> "MsaLookup":
         """From an msas stream (its JSON file or the dict), or from the map_table CSV itself."""

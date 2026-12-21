@@ -19,7 +19,8 @@ import subprocess
 
 def _get_repo_root():
     """Get the biopipelines repository root (parent of biopipelines/)."""
-    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    from .config_manager import runtime_root
+    return runtime_root()
 
 
 def _notebook_to_script(notebook_path):
@@ -81,12 +82,13 @@ def _run_script(script_name):
             if args[i].endswith('.ipynb'):
                 tmp_script = _notebook_to_script(args[i])
                 args[i] = tmp_script
+            args[i] = args[i].replace(os.sep, "/")
             break
 
     try:
         result = subprocess.run(
-            ["bash", script_path] + args,
-            cwd=repo_root
+            ["bash", script_path.replace(os.sep, "/")] + args,
+            cwd=None if os.path.basename(repo_root) == "_runtime" else repo_root
         )
     finally:
         if tmp_script and os.path.exists(tmp_script):
@@ -134,11 +136,12 @@ def visualize():
     raise SystemExit(main())
 
 
-def _resolve_folders():
+def _resolve_folders(config_manager=None):
     """Resolve all folder paths from config.yaml without creating directories."""
     from .config_manager import ConfigManager
 
-    config_manager = ConfigManager()
+    if config_manager is None:
+        config_manager = ConfigManager()
     folder_config = config_manager.get_folder_config()
 
     # Runtime placeholders
@@ -183,7 +186,12 @@ def config():
         print("Usage: biopipelines-config <command> [args]")
         print("")
         print("Commands:")
+        print("  init DIR [--variant local|cluster]  Create a standalone configuration")
         print("  show                  Show full resolved configuration")
+        print("  link TOOL NAME --revision REV [--bin-dir DIR] [--env ENV] [--folder KEY=PATH]")
+        print("  image DIR (--requirements FILE | --python PATH) --base IMAGE [--build apptainer|podman|docker]")
+        print("  bundle ARCHIVE --sha256 DIGEST [--restore DIR]  Verify or restore without running")
+        print("  installations [tool] [--variant V]  List configured installations and revisions")
         print("  list                  List every config.<variant>.yaml in the repo")
         print("  path [--base] [--variant V]")
         print("                        Print absolute path of the active config. Defaults")
@@ -232,8 +240,27 @@ def config():
     # Variant resolution refuses rather than guessing, and its message already says
     # how to choose one — so deliver it as a message, not a traceback.
     try:
-        if command == "show":
+        if command == "init":
+            _cmd_init(rest)
+        elif command == "show":
             _cmd_show()
+        elif command == "bundle":
+            from .bundle import main
+            main(rest)
+        elif command == "image":
+            from .environment_image import main
+            main(rest)
+        elif command == "link":
+            _cmd_link(rest)
+        elif command == "installations":
+            from .installations import catalog
+            variant = _parse_variant_flag(rest) or ConfigManager.get_variant()
+            if len(rest) > 1:
+                raise SystemExit("Usage: bp-config installations [tool] [--variant V]")
+            for item in catalog(variant, rest[0] if rest else None):
+                from .installations import DECLARATIONS
+                print("{tool}  {installation}  {revision}".format(**item),
+                      *(f"{k}={item[k]}" for k in (*DECLARATIONS, "flags") if k in item))
         elif command == "list":
             _cmd_list()
         elif command == "path":
@@ -256,9 +283,114 @@ def config():
             print(f"Unknown command: {command}")
             print("Run 'biopipelines-config --help' for usage.")
             sys.exit(1)
-    except RuntimeError as e:
+    except (RuntimeError, ValueError, OSError) as e:
         print(str(e), file=sys.stderr)
         sys.exit(1)
+
+
+def _cmd_init(args):
+    """Create a site config without embedding checkout paths or user overlays."""
+    import argparse
+    from pathlib import Path
+    import yaml
+
+    parser = argparse.ArgumentParser(prog="bp-config init")
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--variant", choices=("local", "cluster"), default="local")
+    args = parser.parse_args(args)
+    root = args.directory.expanduser().resolve()
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    dest = root / f"config.{args.variant}.yaml"
+    template = Path(_get_repo_root()) / "config.local.yaml"
+    data = yaml.safe_load(template.read_text(encoding="utf8"))
+    if args.variant == "cluster":
+        data["machine"]["scheduler"] = dict(name="slurm", init=[], modules=[])
+    for key in ("pdbs", "sequences", "ligands", "tables", "scripts"):
+        data["folders"]["infrastructure"][key] = (root / ("my_scripts" if key == "scripts" else key)).as_posix()
+    data["folders"]["base"]["biopipelines_output"] = (root / "outputs").as_posix()
+    from .config_manager import ConfigManager
+    ConfigManager._validate_shell_safety(data, dest.name)
+    try:
+        with dest.open("x", encoding="utf8") as handle:
+            yaml.safe_dump(data, handle, sort_keys=False)
+    except FileExistsError:
+        raise SystemExit(f"Configuration already exists at {dest}")
+    print(f"Created {dest}")
+    print(f"Set BIOPIPELINES_CONFIG_DIR to {root} and BIOPIPELINES_CONFIG_VARIANT to {args.variant}.")
+    print(f"Check this host with bp-doctor --variant {args.variant}.")
+
+
+def _cmd_link(args):
+    """Register a separately installed implementation in the selected overlay."""
+    import argparse
+    import tempfile
+    from pathlib import Path
+    from ruamel.yaml import YAML
+    from .config_manager import ConfigManager
+    from . import installations
+
+    parser = argparse.ArgumentParser(prog="bp-config link")
+    parser.add_argument("tool")
+    parser.add_argument("name")
+    parser.add_argument("--variant")
+    parser.add_argument("--revision", required=True)
+    for field in installations.DECLARATIONS:
+        parser.add_argument("--" + field.replace("_", "-"))
+    parser.add_argument("--bin-dir")
+    parser.add_argument("--flag", action="append", help="Approved backend flag without leading dashes")
+    parser.add_argument("--env", action="append")
+    parser.add_argument("--command", action="append")
+    parser.add_argument("--file", action="append")
+    parser.add_argument("--folder", action="append", default=[])
+    opts = parser.parse_args(args)
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", opts.tool):
+        parser.error("Invalid tool name")
+    manager = ConfigManager(opts.variant)
+    path = Path(manager._get_overlay_path())
+    yaml = YAML()
+    yaml.preserve_quotes = True
+    original = path.read_bytes() if path.exists() else None
+    overlay = yaml.load(original.decode("utf8")) if original else {}
+    comments = original if overlay is None else None
+    if overlay is None:
+        overlay = {}
+    if not isinstance(overlay, dict):
+        parser.error("The overlay must be a YAML mapping")
+    if opts.name in installations.profiles(manager, opts.tool):
+        parser.error(f"Profile already exists. Edit {path} to change it")
+    spec = {"revision": opts.revision}
+    spec.update({k: getattr(opts, k) for k in installations.DECLARATIONS if getattr(opts, k)})
+    for key, value in (("bin_dir", opts.bin_dir), ("environments", opts.env),
+                       ("commands", opts.command), ("files", opts.file), ("flags", opts.flag)):
+        if value:
+            spec[key] = value
+    for assignment in opts.folder:
+        key, sep, value = assignment.partition("=")
+        if not sep or not value:
+            parser.error("--folder requires KEY=PATH")
+        spec.setdefault("folders", {})[key] = value
+    env = manager.get_environment(opts.tool) or "biopipelines"
+    defaults = env if isinstance(env, list) else [env]
+    try:
+        profile = installations.validate(manager, opts.tool, opts.name, spec, defaults)
+        installations.resolve(profile, _resolve_folders())
+    except ValueError as exc:
+        parser.error(str(exc))
+    overlay.setdefault("installations", {}).setdefault(opts.tool, {})[opts.name] = spec
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf8") as f:
+        temp = Path(f.name)
+    try:
+        yaml.dump(overlay, temp)
+        if comments:
+            temp.write_bytes(comments.rstrip() + b"\n" + temp.read_bytes())
+        if (path.read_bytes() if path.exists() else None) != original:
+            parser.error("Config changed while adding the profile")
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+    manager.reload()
+    print(f"Registered {opts.tool} installation={opts.name!r} in {path}")
 
 
 def _cmd_show():
@@ -339,7 +471,8 @@ def _discover_variants():
     repo root. Order: alphabetical, matching ``ls`` output.
     """
     import glob
-    repo_root = _get_repo_root()
+    from .config_manager import config_root
+    repo_root = config_root()
     variants = []
     for path in sorted(glob.glob(os.path.join(repo_root, "config.*.yaml"))):
         base = os.path.basename(path)
@@ -363,7 +496,8 @@ def _cmd_list():
     except Exception:
         active = None
 
-    repo_root = _get_repo_root()
+    from .config_manager import config_root
+    repo_root = config_root()
     for v in variants:
         marker = " (active)" if v == active else ""
         print(f"  {v}{marker}\t{os.path.join(repo_root, f'config.{v}.yaml')}")

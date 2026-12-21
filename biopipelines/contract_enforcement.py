@@ -91,7 +91,7 @@ KNOWN_STREAM_NAMES: Set[str] = {
 
 
 # Constructor keys `BaseConfig.__init__` reads itself; every tool accepts them.
-RESERVED_KWARGS: Set[str] = {"name", "pipeline", "resources", "dependencies", "_internal"}
+RESERVED_KWARGS: Set[str] = {"name", "pipeline", "resources", "dependencies", "_internal", "installation"}
 
 # An entry here is a blind spot, not a fix: add one only for a tool that genuinely forwards keys nothing names.
 UNKNOWN_KWARGS_EXEMPT_TOOLS: Set[str] = set()

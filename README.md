@@ -7,6 +7,20 @@
 
 A Python framework for computational protein and ligand design workflows that can run in Jupyter/Colab notebooks as well as on HPC computing clusters (SLURM, LSF, PBS). BioPipelines provides standardized interfaces to connect bioinformatics tools.
 
+[What?s new in 1.7](docs/release-1.7.md) covers installation from a wheel, checking a host with `bp-doctor`, a five-row example and resuming a run with an agent.
+
+### Compare two installations
+
+Keep one pipeline and select a compatible build per step with `installation="fast"`. [Register an existing executable, environment or weights directory](docs/installations.md) using `bp-config link`. The manifest records the selected profile and its declared revision.
+
+Open a result folder with `bp-visualize STEP --open`. Select points or rows, compare records and use **Copy to agent** or **Save ReviewSet**. A new agent can resume from `bp_handoff`. Without an MCP connection, use `bp-inspect handoff JOB`. See the [review and agent guide](docs/user_manual.md#review-and-agent-handoff).
+
+### Pick up a run in a fresh conversation
+
+Give a second researcher or agent the run folder and ask "Which inputs reached this step, what went missing, and what changed since the previous run?" BioPipelines records the workflow outside the chat. The same Python pipeline can be reviewed, edited and run independently.
+
+With the optional MCP server, inspect a run with `bp_status`, trace a result with `bp_ancestry`, and compare recorded parameters with `bp_provenance(job=..., against=...)`. Use `bp_reproduce` to check a rerun plan before spending compute. A plan cannot guarantee identical numerical results.
+
 <table>
   <tr>
     <td align="center" width="50%"><b>Inverse Folding Pipeline</b></td>
@@ -44,7 +58,7 @@ claude #or: codex
 > Read and follow `llm/pipelines.md`.
 ```
 
-**5. Register the MCP server so the assistant can query the framework directly.** Without it an agent can only *read about* BioPipelines; with it, the agent searches the tool catalog, inspects run status, reads logs and tables, and submits pipelines — on this machine or over ssh on a cluster. The SDK is an optional extra, so authoring and running pipelines never needs it.
+**5. Register the optional MCP server.** It gives an assistant a common interface to search tools, inspect runs, read logs and tables, and submit work to a configured cluster over SSH. Agents with shell access can also use the Python package and command line directly.
 
 ```bash
 pip install -e ".[mcp]"

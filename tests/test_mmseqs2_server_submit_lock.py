@@ -263,3 +263,31 @@ def test_a_server_that_never_went_ready_leaves_a_peers_advertisement_alone(
     ready = body.find('> "$SERVER_TIMESTAMP_FILE"')
     assert body.find("SERVER_READY=1", ready) - ready < 120, \
         "SERVER_READY is not set on the ready path"
+
+
+@bash_required
+def test_partial_cpu_batch_is_terminal(repo_root, tmp_path):
+    shared, env = _server_env(tmp_path, tmp_path / "stub")
+    env.update(MMSEQS2_IDLE_TIMEOUT="1", SLURM_MEM_PER_NODE="4",
+               BP_MSA_SCRATCH_MIB="2", BP_MSA_HEADROOM_MIB="1")
+    for name in ("uniref30_2302_db", "colabfold_envdb_202108_db"):
+        with (tmp_path / "db" / (name + ".idx")).open("wb") as f:
+            f.truncate(1024 * 1024)
+    _stub(shared / "bin" / "vmtouch")
+    _stub(tmp_path / "colabfold/colabfold-conda/bin/colabfold_search",
+          """printf '>0\\nABC\\n' > "$3/0.a3m"\n""")
+    queue = shared / "job_queue"
+    queue.mkdir()
+    fasta = queue / "batch.fasta"
+    fasta.write_text(">0\nABC\n>1\nXYZ\n", newline="\n")
+    target = tmp_path / "staging"
+    (queue / "batch.job").write_text(f"fasta={fasta.as_posix()}\noutput_dir={target.as_posix()}\n",
+                                      newline="\n")
+    result = subprocess.run(["bash", (repo_root / "pipe_scripts/mmseqs2_server_cpu.sh").as_posix()],
+                            env=env, cwd=tmp_path, capture_output=True, text=True, timeout=80)
+    log = result.stdout + result.stderr
+    assert "disabling index pinning" in log, log
+    assert "phase=conversion" in log, log
+    assert (shared / "results/batch.status").read_text().splitlines() == ["PARTIAL", "partial=1/2"]
+    assert (target / "0.a3m").read_text() == ">0\nABC\n"
+    assert not (target / "1.a3m").exists()

@@ -75,6 +75,32 @@ def _viewer_ids(html):
     return json.loads(match.group(0)) if match else []
 
 
+def test_saved_review_and_local_mcp_view(renderers_config, isolated_cwd, new_pipeline, tmp_path):
+    from pathlib import Path
+    import re
+    from biopipelines import ReviewSet, views, remote
+    from biopipelines.visualize import write_view
+    step, _ = _fixture_step(new_pipeline("compare_left"))
+    other, _ = _fixture_step(new_pipeline("compare_right"))
+    response = views.render(remote.LocalFS(), os.path.dirname(step), os.path.basename(step),
+                            descending="scores.plddt", tables=["scores"], mode="interactive",
+                            against=other, max_items=2)
+    page = Path(response["page"]).read_text(encoding="utf8")
+    data = json.loads(re.search(r'id="rv-data">(.*?)</script>', page).group(1))
+    left, right = data["groups"]
+    assert [r["id"] for r in left["rows"]] == ["s8", "s7"]
+    assert left["source"]["job"] != right["source"]["job"]
+    report = ReviewSet(dict(schema=data["schema"], author="reviewer",
+                            items=[dict(left["source"], id="s7", note="check")]))
+    path = tmp_path / "review.json"
+    report.save(path)
+    assert _viewer_ids(Path(write_view(step, review=path)).read_text(encoding="utf8")) == ["s7"]
+    with open(Path(step) / "tables/scores.csv", "a") as f:
+        f.write("sample,3\n")
+    with pytest.raises(ValueError, match="stale"):
+        write_view(step, review=path)
+
+
 def _table_ids(html):
     """Every id cell rendered in the page's tables, in order."""
     import re

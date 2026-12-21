@@ -212,6 +212,8 @@ def _tool_entry(tool, order: int, folders: Dict[str, str]) -> Dict[str, Any]:
         "container_image": "",
         "parameters": parameters_of(tool),
     }
+    if getattr(tool, "installation", None):
+        entry["installation"] = tool.installation
     try:
         if tool.uses_container():
             entry["container_image"] = folders.get("container:" + str(tool.TOOL_NAME), "")
@@ -223,6 +225,7 @@ def _tool_entry(tool, order: int, folders: Dict[str, str]) -> Dict[str, Any]:
 def _site(config_manager) -> Dict[str, Any]:
     out = {}
     for key, getter in (("variant", "get_variant"), ("env_manager", "get_env_manager"),
+                        ("venv_installer", "get_venv_installer"),
                         ("scheduler", "get_scheduler"), ("container_executor", "get_container_executor")):
         try:
             out[key] = getattr(config_manager, getter)()
@@ -403,7 +406,7 @@ def compare(left: Dict[str, Any], right: Dict[str, Any]) -> List[str]:
             differences.append("step " + str(order) + ": " + verb + " " + str(present.get("tool")))
             continue
         label = "step " + str(order) + " " + str(a.get("tool"))
-        for key in ("tool", "class", "tool_version", "environments", "container_image"):
+        for key in ("tool", "class", "tool_version", "environments", "container_image", "installation"):
             if a.get(key) != b.get(key):
                 differences.append(label + ": " + key + " " + repr(a.get(key)) + " -> " + repr(b.get(key)))
         left_record = a.get("parameters") or {}

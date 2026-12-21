@@ -34,7 +34,7 @@ def _fake_bin(tmp_path: Path, **scripts: str) -> Path:
     bin_dir.mkdir(exist_ok=True)
     for name, body in scripts.items():
         path = bin_dir / name
-        path.write_text("#!/usr/bin/env bash\n" + body, encoding="utf-8")
+        path.write_text("#!/usr/bin/env bash\n" + body, encoding="utf-8", newline="\n")
         path.chmod(0o755)
     return bin_dir
 
@@ -49,7 +49,7 @@ def _run(tmp_path, git_body: str, *, drop_network_tools: bool = True):
     # A minimal PATH: the stubs, plus what bash itself needs.
     env = dict(os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     return subprocess.run(
-        [BASH, str(CHECK_UPDATES)], capture_output=True, text=True, env=env, cwd=str(tmp_path),
+        [BASH, "-c", 'export PATH="$PWD/bin:$PATH"; source "$1"', "test", CHECK_UPDATES.as_posix()], capture_output=True, text=True, env=env, cwd=str(tmp_path),
     )
 
 

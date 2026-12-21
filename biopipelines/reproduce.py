@@ -27,7 +27,10 @@ PROBE = (
     "    cm=ConfigManager()\n"
     "    out['variant']=cm.get_variant()\n"
     "    out['env_manager']=cm.get_env_manager()\n"
+    "    if hasattr(cm,'get_venv_installer'): out['venv_installer']=cm.get_venv_installer()\n"
     "    out['scheduler']=cm.get_scheduler()\n"
+    "    from biopipelines.installations import catalog\n"
+    "    out['installations']=catalog(cm.get_variant())\n"
     "except Exception:\n"
     "    pass\n"
     "try:\n"
@@ -91,6 +94,7 @@ def differences(record: Dict[str, Any], target: Dict[str, Any]) -> List[str]:
                        ("commit", "commit"),
                        ("variant", "config variant"),
                        ("env_manager", "environment manager"),
+                       ("venv_installer", "venv installer"),
                        ("scheduler", "scheduler")):
         if key not in target or target.get(key) is None:
             continue
@@ -101,6 +105,22 @@ def differences(record: Dict[str, Any], target: Dict[str, Any]) -> List[str]:
             continue
         if mine != theirs:
             lines.append(f"{label}: recorded {record.get(key)!r}, target has {target.get(key)!r}")
+    if "installations" in target:
+        from .installations import DECLARATIONS
+        versions = {(p["tool"], p["installation"]): p
+                    for p in target.get("installations") or []}
+        for tool in record.get("tools", []):
+            profile = tool.get("installation")
+            if not profile:
+                continue
+            key = (tool["tool"], profile["name"])
+            if key not in versions:
+                lines.append(f"{key[0]} installation {key[1]!r} is absent on the target")
+                continue
+            for field in ("revision", *DECLARATIONS, "flags"):
+                if versions[key].get(field) != profile.get(field):
+                    lines.append(f"{key[0]} installation {key[1]!r} {field}: recorded {profile.get(field)!r}, "
+                                 f"target declares {versions[key].get(field)!r}")
     return lines
 
 
@@ -137,6 +157,13 @@ def summarize(found: Dict[str, Any], host: str = "") -> str:
     ]
     if tools:
         lines.append("  steps: " + " -> ".join(str(t.get("tool")) for t in tools))
+
+    for tool in tools:
+        spec = tool.get("installation")
+        if spec:
+            lines.append(f"  {tool['tool']} installation {spec['name']} @ {spec['revision']} (declared)")
+    if any(t.get("installation") for t in tools) and "installations" not in (found.get("target") or {}):
+        lines.append("  target installation profiles were not checked")
 
     environments = found.get("environments") or {}
     if environments:

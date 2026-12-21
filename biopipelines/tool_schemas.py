@@ -30,6 +30,9 @@ def _load_extractor():
     spec = importlib.util.spec_from_file_location("extract_output_schemas", _EXTRACTOR)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    if ROOT.name == "_runtime":
+        module.PKG = ROOT.parent
+        module.ROOT = ROOT.parent.parent
     return module
 
 

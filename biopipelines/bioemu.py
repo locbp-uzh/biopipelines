@@ -16,6 +16,7 @@ Reference: Lewis et al. (2024) BioEmu. https://github.com/microsoft/bioemu
 """
 
 import os
+import shlex
 from typing import Dict, List, Any, Union
 
 try:
@@ -76,7 +77,7 @@ class BioEmu(BaseConfig):
     """
 
     TOOL_NAME = "BioEmu"
-    TOOL_VERSION = "2.0"
+    TOOL_VERSION = "2.1"
     ENV_NAME = "bioemu"
 
     @classmethod
@@ -226,6 +227,9 @@ fi
         script += self.generate_completion_check_header()
         script += self.activate_environment()
         script += self.warn_container_unsupported()
+        shared = self.folders.get("AlphaFoldParams")
+        if shared:
+            script += "export BP_BIOEMU_PARAMS=" + shlex.quote(os.path.join(shared, "params")) + "\n"
         script += f"""echo "Sampling ensembles for {len(self.sequences_stream)} sequence(s), {self.num_samples} each"
 python "{self.helper_py}" \\
     --sequences-json "{self.sequences_json}" \\

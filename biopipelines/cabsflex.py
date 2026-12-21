@@ -44,7 +44,7 @@ class CABSflex(BaseConfig):
     """
 
     TOOL_NAME = "CABSflex"
-    TOOL_VERSION = "2.1"
+    TOOL_VERSION = "2.2"
     # The `CABSflex` binary is argparse and takes far more flags than the wrapper types; an untyped kwarg becomes one more `--flag value`.
     FORWARD_UNKNOWN_KWARGS = "argparse"
     ENV_NAME = "CABSflex"
@@ -401,6 +401,12 @@ export MPLBACKEND=Agg
 
 # --- Switch to the CABSflex (Python 2.7) env and run per structure ---
 {cabsflex_env}
+# CABS invokes dssp by name. Some environments ship it as mkdssp only.
+if ! command -v dssp >/dev/null && command -v mkdssp >/dev/null; then
+    shim="{execution_folder}/.dssp-bin"
+    mkdir -p "$shim" && ln -sfn "$(command -v mkdssp)" "$shim/dssp" || exit 1
+    export PATH="$shim:$PATH"
+fi
 {cabsflex_cmds}
 
 echo "=== CABSflex runs complete, starting post-processing ==="
@@ -449,7 +455,7 @@ fi
         input_ids = list(self.structures_stream.ids)
         image_ids = []
         image_files = []
-        svg_names = ["RMSF_seq.svg", "E_RMSD_A_total.svg", "RMSD_frame_A_replica_0.svg"]
+        svg_names = ["RMSF_seq.svg", "E_RMSD_total.svg", "RMSD_frame_replica_0.svg"]
         for input_id in input_ids:
             for svg_name in svg_names:
                 img_id = f"{input_id}_{svg_name.replace('.svg', '')}"

@@ -46,6 +46,24 @@ CHANGELOG = """## [unreleased]
 """
 
 
+def test_new_release_preserves_the_previous_table(table):
+    history = CHANGELOG.replace("## [unreleased]", "## [1.6.0]")
+    current = """## [unreleased]
+
+### Tools
+
+- **Panda** 1.7 → 1.8. Latest change.
+- **Panda** 1.5 → 1.7. Earlier change.
+
+"""
+    generated = table.build_table(BASE, NOW, current + history, "1.6.0", "1.7.0")
+    assert "| Panda | 1.5 | 1.8 | Latest change |" in generated
+    updated = table.with_table(current + history, generated)
+    assert updated.endswith(history)
+    assert updated.count(table.START) == 2
+    assert table.with_table(updated, generated) == updated
+
+
 def test_changelog_table_lists_the_moved_tools_in_alphabetical_order(table):
     rows = table.build_table(BASE, NOW, CHANGELOG, "1.5.3", "1.6.0").splitlines()[2:]
     assert [row.split(" | ")[0].strip("| ") for row in rows] == ["DNAEncoder", "FLOWR", "Panda"]

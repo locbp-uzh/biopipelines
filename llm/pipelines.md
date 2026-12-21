@@ -12,6 +12,8 @@ described a task. Wait for the actual request, then act.
 
 ## Read at session start
 
+Choose the next action from the task. Do not ask users to choose MCP tools. For a returning user, read `bp_handoff` or `bp_context` on the relevant job. Use `bp_doctor` for local setup and profile checks, keeping remote compute hosts separate. Use `bp_plan` before submitting saved work, `bp_diagnose` on failure, `bp_visualize` for completed results, `bp_review` for a user selection and `bp_compare` for differences. Subsequent status checks can use `bp_context` in delta mode with the previous cursor. Follow evidence until the question is answered. Avoid repeated hints and unrequested monitoring. Keep remote artifacts on their host with `fetch=False` unless transfer is authorized.
+
 **First, look at your own tool list.** If it contains tools named `bp_tools`, `bp_setup`, `bp_status` and the rest, the `bp-mcp` server is registered and those tools — not shell commands, not scripts in this repo — are how you interact with BioPipelines: finding a tool, submitting a run, reading its status, its logs, its tables. The sections below describe the same operations for a session without them. Where the two differ, the tool wins.
 
 Before responding to the user's first task, load the framework's contract — the
@@ -161,7 +163,7 @@ The sort key must be qualified as `<table>.<column>` (`--descending confidence.p
   - After a run finishes, refresh it: `regenerate_pipeline_page("<Job>/RunTime")`. `save()` writes the page at configuration time, when nothing has run and every node reads "pending", so an unrefreshed page is a plan rather than a result.
   - The 3D structure and grid viewers work offline: the py3Dmol library is vendored in the repo and inlined once per page, so a normal page is self-contained *with* working viewers (~695 KB against 28 KB without). `allow_external=True` is only needed if that vendored copy is absent.
   - *Cluster:* copy just that one file back. It needs no sibling files and no network, which is the whole point of it being self-contained — do not try to serve the output tree or link into it over SSH.
-  - Tell the user the path and that it opens in a browser. Do not paraphrase the page in prose instead of providing it; the point is that they can look.
+  - After a run or verification, proactively show one representative view, even if the user did not ask for a plot. Use `against` to compare steps. On an interactive desktop open the local HTML in the user's browser unless they opted out. Always include the path. Respect transfer permissions and keep cluster and headless runs browser-free.
 - Summarise what was run, the resource choices, and why.
 - Surface any failures from the completion markers rather than claiming success blind. The markers are empty files written **one level above** each tool's output folder, named `<NNN>_<ToolName>_COMPLETED`, `<NNN>_<ToolName>_FAILED` or `<NNN>_<ToolName>_WARNING` (`<NNN>` is the tool's zero-padded step number, e.g. `003_Boltz2_COMPLETED`; see `pipe_scripts/pipe_check_completion.py`). So glob `*_FAILED` and `*_WARNING` in the job folder — there are no files named `SUCCESS`, `FAILURE` or `WARNING`.
 - Then read the per-tool log. There are two copies of the same stream: `<Job>/Logs/<NNN>_<ToolName>.log` collects them job-wide, and `<tool output folder>/_log` sits next to the tool's own outputs (`pipeline.py:507` on the fly, and the `| tee` at `:764`). Reach for `_log` when you already have a tool folder open, and `Logs/` when you are scanning a whole job. There are no files named `SUCCESS`, `FAILURE` or `WARNING`.
@@ -235,6 +237,8 @@ time requested.
 | What you want | Call | Not |
 | --- | --- | --- |
 | Run a pipeline on the cluster | `bp_submit(script=...)` | `ssh s3it "./submit ..."` |
+| Which builds are configured locally | `bp_installations(variant=..., tool=...)` | `bp-config installations` |
+| Do declared IDs agree with the outputs | `bp_diagnose(job=..., step=...)` | inspecting declarations, maps and missing tables |
 | Did it work / where is it | `bp_status(job=...)` | `ssh s3it "ls ... && squeue"` |
 | Why did a step fail | `bp_logs(job=..., step="007_Boltz2")` | `ssh s3it "tail Logs/..."` |
 | Read a result table | `bp_table(job=..., step=..., table=...)` | `scp` then open the CSV |

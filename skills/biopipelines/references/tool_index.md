@@ -17,9 +17,9 @@ Each line ends with the tool's tags — a closed 39-term vocabulary in four face
 - **Angle** v1.0 · CPU · x86-64, aarch64, Colab — Calculates angles between atoms in structures. `docs/tool/analysis.md#angle` · tags: measure, protein, small-molecule, residues
 - **BFactor** v1.2 · CPU · x86-64, aarch64, Colab — Reads the B-factor column per residue and summarizes it over any number of named selections. `docs/tool/analysis.md#bfactor` · tags: measure, protein, residues
 - **BindingData** v1.4 · CPU · x86-64, aarch64, Colab — Experimentally measured protein–ligand binding affinities for a compounds stream, retrieved from the ChEMBL REST API and the BindingDB RESTful service `docs/tool/analysis.md#bindingdata` · tags: fetch, small-molecule, protein, complex, binding
-- **BioEmu** v2.0 · GPU · x86-64 — Emulates a protein's equilibrium structural ensemble from sequence with a generative model. `docs/tool/analysis.md#bioemu` [repo](https://github.com/microsoft/bioemu) [paper](https://www.science.org/doi/10.1126/science.adv9817) · tags: sample-ensemble, protein, ensemble, flexibility, all-atom, sidechain
+- **BioEmu** v2.1 · GPU · x86-64 — Emulates a protein's equilibrium structural ensemble from sequence with a generative model. `docs/tool/analysis.md#bioemu` [repo](https://github.com/microsoft/bioemu) [paper](https://www.science.org/doi/10.1126/science.adv9817) · tags: sample-ensemble, protein, ensemble, flexibility, all-atom, sidechain
 - **BioEmu2** v1.11 · GPU · x86-64 — Ligand-capable successor of BioEmu (microsoft/bioemu2). `docs/tool/analysis.md#bioemu2` [repo](https://github.com/microsoft/bioemu2) · tags: sample-ensemble, protein, small-molecule, complex, ensemble, flexibility, all-atom, covalent, msa
-- **CABSflex** v2.1 · CPU · x86-64 — Fast coarse-grained Monte Carlo simulation of protein structure flexibility. `docs/tool/analysis.md#cabsflex` [repo](https://bitbucket.org/lcbio/cabsflex) [paper](https://doi.org/10.1093/nar/gky356) · tags: sample-ensemble, measure, protein, ensemble, residues, flexibility, all-atom
+- **CABSflex** v2.2 · CPU · x86-64 — Fast coarse-grained Monte Carlo simulation of protein structure flexibility. `docs/tool/analysis.md#cabsflex` [repo](https://bitbucket.org/lcbio/cabsflex) [paper](https://doi.org/10.1093/nar/gky356) · tags: sample-ensemble, measure, protein, ensemble, residues, flexibility, all-atom
 - **ConformationalChange** v1.2 · GPU · x86-64, aarch64 — Quantifies structural changes between reference and target structures using PyMOL's alignment RMSD. `docs/tool/analysis.md#conformationalchange` · tags: measure, protein
 - **Consensus** v1.1 · CPU · x86-64, aarch64, Colab — General per-group aggregator for resi-csv streams. `docs/tool/analysis.md#consensus` · tags: data, residues, pocket, ensemble, protein
 - **Contacts** v1.1 · CPU · x86-64, aarch64 — Analyzes contacts between selected protein regions and ligands. `docs/tool/analysis.md#contacts` · tags: measure, protein, small-molecule, complex, pocket, interactions
@@ -77,10 +77,10 @@ Each line ends with the tool's tags — a closed 39-term vocabulary in four face
 - **CompoundLibrary** v1.0 · CPU · x86-64, aarch64, Colab — Creates compound collections from dictionaries with optional combinatorial expansion. `docs/tool/inputs_io.md#compoundlibrary` · tags: fetch, small-molecule, covalent
 - **Foldcomp** v1.3 · CPU · x86-64 — Extracts domains from a Foldcomp-compressed copy of the AlphaFold Database. `docs/tool/inputs_io.md#foldcomp` [repo](https://github.com/steineggerlab/foldcomp) [paper](https://doi.org/10.1093/bioinformatics/btad153) · tags: data, protein, residues
 - **Ligand** v1.5 · CPU · x86-64, aarch64, Colab — Fetches small molecules from RCSB (CCD) or PubChem (name, CID, CAS) or generates from SMILES. `docs/tool/inputs_io.md#ligand` · tags: fetch, small-molecule
-- **Load** v1.9 · CPU · x86-64, aarch64, Colab — Reload previously produced pipeline outputs back into a run. `docs/tool/inputs_io.md#load` · tags: data
+- **Load** v1.10 · CPU · x86-64, aarch64, Colab — Reload previously produced pipeline outputs back into a run. `docs/tool/inputs_io.md#load` · tags: data
 - **LoadMultiple** CPU · x86-64, aarch64, Colab — Reload previously produced pipeline outputs back into a run. `docs/tool/inputs_io.md#load` · tags: data
 - **PDB** v1.8 · CPU · x86-64, aarch64, Colab — Fetches protein structures with priority: local_folder → pdbs/ → RCSB download. `docs/tool/inputs_io.md#pdb` · tags: fetch, protein, small-molecule, residues, covalent
-- **Plot** v1.0 · CPU · x86-64, aarch64, Colab — Creates plots from CSV data. `docs/tool/inputs_io.md#plot` · tags: visualize
+- **Plot** v1.1 · CPU · x86-64, aarch64, Colab — Creates plots from CSV data. `docs/tool/inputs_io.md#plot` · tags: visualize
 - **PyMOL** v2.1 · GPU · x86-64 — Creates PyMOL sessions using a declarative operation-based API. `docs/tool/inputs_io.md#pymol` [repo](https://github.com/schrodinger/pymol-open-source) · tags: visualize, protein, small-molecule, residues
 - **RCSB** v1.5 · CPU · x86-64, Colab — Searches the RCSB PDB Search API v2 and downloads matching structures. `docs/tool/inputs_io.md#rcsb` [paper](https://doi.org/10.1093/nar/gkac1077) · tags: fetch, protein, small-molecule
 - **Scripting** v1.5 · CPU · x86-64, aarch64, Colab — Runs a user-authored script as a typed, two-phase pipeline step — an escape hatch for one-off glue logic that doesn't justify a full tool wrapper. `docs/tool/inputs_io.md#scripting`
@@ -90,9 +90,9 @@ Each line ends with the tool's tags — a closed 39-term vocabulary in four face
 
 ## MSAs
 
-- **MMseqs2** v1.12 · CPU · x86-64 — Generates multiple sequence alignments for structure prediction by querying a local MMseqs2 server. `docs/tool/msas.md#mmseqs2` [repo](https://github.com/soedinglab/MMseqs2) [paper](https://www.nature.com/articles/nbt.3988) · tags: build-msa, fetch, msa, protein
-- **MMseqs2Server** v1.11 · CPU · x86-64 — Starts and manages a local MMseqs2 server process (CPU or GPU mode) so repeated MSA queries hit a warm local server instead of the public endpoint. `docs/tool/msas.md#mmseqs2server` [repo](https://github.com/soedinglab/MMseqs2) [paper](https://www.nature.com/articles/nbt.3988) · tags: data, build-msa, msa, protein
-- **MSA** v1.7 · CPU · x86-64, aarch64, Colab — Converts MSA files between CSV (Boltz2 / public-server format) and A3M (AlphaFold/ColabFold format). `docs/tool/msas.md#msa` · tags: data, msa
+- **MMseqs2** v1.13 · CPU · x86-64 — Generates multiple sequence alignments for structure prediction by querying a local MMseqs2 server. `docs/tool/msas.md#mmseqs2` [repo](https://github.com/soedinglab/MMseqs2) [paper](https://www.nature.com/articles/nbt.3988) · tags: build-msa, fetch, msa, protein
+- **MMseqs2Server** v1.12 · CPU · x86-64 — Starts and manages a local MMseqs2 server process (CPU or GPU mode) so repeated MSA queries hit a warm local server instead of the public endpoint. `docs/tool/msas.md#mmseqs2server` [repo](https://github.com/soedinglab/MMseqs2) [paper](https://www.nature.com/articles/nbt.3988) · tags: data, build-msa, msa, protein
+- **MSA** v1.8 · CPU · x86-64, aarch64, Colab — Converts MSA files between CSV (Boltz2 / public-server format) and A3M (AlphaFold/ColabFold format). `docs/tool/msas.md#msa` · tags: data, msa
 
 ## Sequence Design
 

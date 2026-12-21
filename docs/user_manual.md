@@ -109,7 +109,7 @@ claude mcp add --scope user biopipelines -- bp-mcp
 
 `--scope user` registers it for every project on this machine and writes nothing into the repository. Check with `claude mcp list`, which should report `biopipelines … ✓ Connected`. For assistants other than Claude Code, the command to register is `bp-mcp` over **stdio**.
 
-The server runs on your own machine and reaches the cluster over your ssh config, so it needs no install rights there and leaves no process on a shared login node. The full tool list is in [`skills/biopipelines/references/mcp_server.md`](../skills/biopipelines/references/mcp_server.md).
+The server runs on your own machine and reaches the cluster over your ssh config, so it needs no install rights there and leaves no process on a shared login node. See [Review a run with an agent](release-1.7.md#review-a-run-with-an-agent) for an example. The full tool list is in `skills/biopipelines/references/mcp_server.md` in the repository.
 
 ### 4. Point the assistant at the right prompt and state your goal
 
@@ -713,6 +713,16 @@ At execution time, the column value is resolved per-structure by ID matching.
 
 ---
 
+## Run checks and recovery
+
+Use [installation profiles](installations.md) to compare compatible versions without changing global settings. The MCP tool `bp_installations` lists the declared revisions on its own host.
+
+Before retrying a step, call `bp_diagnose(job=..., step=...)`. It reads declarations, maps and missing reports. The marker describes the process. The finding describes ID accounting. An accounted map can still point to a corrupt file. An unknown finding requires inspection. For partial results read the causes. For inconsistent results inspect duplicates, unexpected IDs, unresolved IDs and contradictory markers. Lists are samples, with a default limit of ten. A pending step may still be running. Check the scheduler before submitting anything.
+
+The MMseqs2 client now checks input identity and aligned width before reuse. It retains raw A3M files in `.raw` for local conversion, which needs additional disk space. A stopped client can recover finished files from its last staging folder. A partial batch exits unsuccessfully and retains valid results. After checking that the previous job stopped, rerun in the same output folder to reuse them. A fresh run folder has no such state. Keep the database version and search settings fixed when resuming legacy results.
+
+The per-batch timeout is in seconds. `BP_MSA_BATCH_SIZE` defaults to 1024. On the CPU service the shared-index mode reserves `BP_MSA_HEADROOM_MIB` (16384 by default) and a minimum search budget `BP_MSA_SCRATCH_MIB` (32768). If the indices would consume the reserve, the service skips pinning. These are adjustable starting values, not measured requirements for every host. A missing heartbeat for a claimed job is reported after 180 seconds. A job never claimed is subject to the batch timeout.
+
 ## Resources
 
 Set compute resources before tools:
@@ -721,8 +731,23 @@ Set compute resources before tools:
 with Pipeline("Project", "Job", "Description"):
     Resources(gpu="A100", memory="32GB", time="24:00:00")    # Specific GPU
     Resources(gpu="32GB|80GB|96GB", memory="32GB", time="24:00:00")  # Memory-based
-    Resources(memory="128GB", time="24:00:00", cpus=32)      # CPU-only
+    Resources(gpu="none", memory="128GB", time="24:00:00", cpus=32)
 ```
+
+Use a block to limit a change to the tools it contains. A plain call affects subsequent tools. Omitted settings inherit their previous values, so use `gpu="none"` to request CPU only.
+
+```python
+with Pipeline("Project", "Job", "Convert selected files"):
+    Resources(gpu="none", memory="16GB")
+    loaded = Load(previous_step)
+    with Resources(memory="32GB"), Suffix("subset"):
+        selected = loaded.streams.msas.filter_by_ids(["q2", "q9"])
+        converted = MSA(selected, convert="a3m")
+```
+
+Here `previous_step` points to a completed step with a CSV MSA stream. Conversion uses the selected ids even if the map lists more files. Use `Load(previous_step, filter="id in ['q2', 'q9']")` to create local filtered tables and maps for consumers sharing this id space. Each CSV must have an `id` column. An empty selection writes headers only and cannot feed an MSA step that requires input.
+
+Nested blocks restore the enclosing settings even after an exception. Leaving a resource block at the end of a pipeline adds no trailing batch.
 
 GPU options: `"T4"`, `"L4"`, `"V100"`, `"A100"`, `"H100"`, `"H200"`, `"24GB"`, `"32GB"`, `"80GB"`, `"96GB"`, `"any"`, `"high-memory"`
 
@@ -1211,6 +1236,46 @@ their own stream's folder; standalone tables live under `tables/`.
 | The tool's own console log | `_log` (root) — the same stream as `Logs/<NNN>_<Tool>.log`, kept beside the outputs so you don't have to leave the folder |
 | Outputs grouped under `Folder("x")` | `x/<NNN>_<Tool>/` |
 | Auto-generated internal tools (e.g. a `Ligand` from `ligand="LIG"`) | `.internal/<NNN>_<Tool>/` |
+
+### Review and agent handoff
+
+Start with an ordinary request such as “What changed since my last run?” or “Why did the second step stop?”. Agents connected to the current MCP server can discover the relevant reads from the server instructions, catalog and status results. They can inspect a saved job before execution. Reading a plan never submits work. Restart a running MCP server after upgrading its package so it advertises the new tools.
+
+| User goal | Agent read | Local equivalent |
+|---|---|---|
+| Resume an experiment | `bp_handoff` | `bp-inspect handoff JOB` |
+| Check resources before submission | `bp_plan` | `bp-inspect plan JOB` |
+| Check a run | `bp_context` | `bp-inspect context JOB --level standard` |
+| Identify failures and affected IDs | `bp_diagnose` | `bp-inspect diagnose JOB` |
+| Compare runs | `bp_compare` | `bp-inspect compare A --against B --step 001_Mock --table scores` |
+| Review a step | `bp_visualize` | `bp-visualize STEP --open` |
+| Revisit annotations | `bp_review` | `bp-visualize STEP --review review.json` |
+
+Use job directories with `bp-inspect`. Redirect its JSON output to a file for a durable handoff. The MCP tools also accept job names and an optional project. Pass `host=""` to override a saved cluster for a local job. Use `fetch=False` to leave both the page and images on a remote host. The MCP server only returns inline images associated with the selected results. The server and the rendering host need matching versions.
+
+**Context.** Start with brief. Standard adds declared parameters, usage and ID accounting. Full includes the manifest. Use delta with the previous cursor to see marker and log-presence changes, including removed steps. Keep the previous cursor if it has not changed. A cursor does not track edits to file contents. Handoff separates run facts, project excerpts, user decisions, agent hypotheses and questions. Review these before sharing any document.
+
+**Cost and comparison.** A saved graph describes resource requests. The plan checks profile paths visible on that host and reports unchecked environments separately. Counts are per stream, with unknown values for unresolved IDs. A completed marker identifies a reuse candidate. Verify payloads and dependencies before reuse. Local pipeline scripts record elapsed seconds when reaching the end. Optional measured scheduler data can be supplied in `RunTime/usage.json` with numeric `elapsed_seconds`, `gpu_hours`, `peak_memory_mb` and `disk_bytes`. Leave absent fields unknown. The plan checks up to five sibling jobs by default or explicit `--history JOB` options. Each estimate needs at least two completed jobs with matching manifest hash and requested resources. The range is observed minimum to maximum. Verify hardware comparability before relying on it.
+
+Paired metrics require a shared step and table with unique IDs. Differences are second minus first. Inspect unmatched IDs and nonnumeric rows. Equal IDs do not establish identical inputs or measurement definitions.
+
+**Results review.** Select a point, inspect a row, mark favorites or exclusions, and annotate specific records. Filters affect the visible table, scatter plot and CSV export. The selection persists across filters. Compare two checked IDs or choose a pair from a larger selection. Structural overlays use the existing coordinates, and sequence differences are positional. No automatic structural or sequence alignment is performed. A second step directory can come from another run.
+
+```bash
+bp-visualize A/001_Mock --against B/001_Mock --mode interactive --open
+bp-visualize A/001_Mock --review review.json --open
+```
+
+Portable embeds previews within the requested selection. Interactive keeps the table in the page, displays 30 rows per page and initially embeds structure, FASTA and image files for the first 20 IDs per group. Load additional matching files locally by unique filename. The CLI defaults to all rows in interactive mode. Pass `max_items=0` to remove the MCP cap. Both views are offline snapshots.
+
+**ReviewSet.** Use **Save ReviewSet** to download JSON, or **Copy to agent** and paste it in the conversation. Set the author field before exporting. The saved document contains the selections, annotations and filters. Review files may contain sensitive IDs and notes. A review fingerprint covers run metadata and tabular records, excluding binary artifact contents. Reopening it checks the source and restores selected IDs and annotations. If the underlying tables changed, make a new review. The existing `Selection` tool is unchanged.
+
+```python
+from biopipelines import ReviewSet
+
+review = ReviewSet.load("review.json")
+ids = review.ids_for("experiment_001", "001_Mock")
+```
 
 ### Visualizing one step: `bp-visualize`
 

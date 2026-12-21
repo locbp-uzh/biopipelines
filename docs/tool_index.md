@@ -47,9 +47,9 @@ and the 2 base-class scaffolding entries (`base`, `install`) are excluded.
 | 35 | Angle                     | Analysis                       | 1.0 | `biopipelines/angle.py` |
 | 36 | APBS | Analysis                       | 2.0 | `biopipelines/apbs.py` |
 | 37 | BindingData               | Analysis | 1.4 | `biopipelines/binding_data.py` |
-| 38 | BioEmu | Analysis                       | 2.0 | `biopipelines/bioemu.py` |
+| 38 | BioEmu | Analysis                       | 2.1 | `biopipelines/bioemu.py` |
 | 39 | BioEmu2 | Analysis | 1.11 | `biopipelines/bioemu2.py` |
-| 40 | CABSflex | Analysis                       | 2.1 | `biopipelines/cabsflex.py` |
+| 40 | CABSflex | Analysis                       | 2.2 | `biopipelines/cabsflex.py` |
 | 41 | ConformationalChange      | Analysis                       | 1.2 | `biopipelines/conformational_change.py` |
 | 42 | Consensus                 | Analysis                       | 1.1 | `biopipelines/consensus.py` |
 | 43 | Contacts                  | Analysis                       | 1.1 | `biopipelines/contacts.py` |
@@ -98,14 +98,14 @@ and the 2 base-class scaffolding entries (`base`, `install`) are excluded.
 | 86 | ReMap | Data Management                | 1.2 | `biopipelines/remap.py` |
 | 87 | Selection                 | Data Management                | 1.2 | `biopipelines/selection.py` |
 | 88 | SelectionTransfer | Data Management | 1.2 | `biopipelines/selection_transfer.py` |
-| 89 | MMseqs2                   | MSAs                           | 1.12 | `biopipelines/mmseqs2.py` |
-| 90 | MMseqs2Server             | MSAs                           | 1.11 | `biopipelines/mmseqs2.py` |
-| 91 | MSA                       | MSAs | 1.7 | `biopipelines/msa.py` |
+| 89 | MMseqs2                   | MSAs                           | 1.13 | `biopipelines/mmseqs2.py` |
+| 90 | MMseqs2Server             | MSAs                           | 1.12 | `biopipelines/mmseqs2.py` |
+| 91 | MSA                       | MSAs | 1.8 | `biopipelines/msa.py` |
 | 92 | CompoundLibrary           | Inputs & I/O                   | 1.0 | `biopipelines/compound_library.py` |
 | 93 | Ligand                    | Inputs & I/O                   | 1.5 | `biopipelines/ligand.py` |
-| 94 | Load | Inputs & I/O | 1.9 | `biopipelines/load.py` |
+| 94 | Load | Inputs & I/O | 1.10 | `biopipelines/load.py` |
 | 95 | PDB | Inputs & I/O                   | 1.8 | `biopipelines/pdb.py` |
-| 96 | Plot                      | Inputs & I/O                   | 1.0 | `biopipelines/plot.py` |
+| 96 | Plot                      | Inputs & I/O                   | 1.1 | `biopipelines/plot.py` |
 | 97 | PyMOL | Inputs & I/O                   | 2.1 | `biopipelines/pymol.py` |
 | 98 | Scripting | Inputs & I/O                   | 1.5 | `biopipelines/scripting.py` |
 | 99 | RCSB                      | Inputs & I/O                   | 1.5 | `biopipelines/rcsb.py` |

@@ -1,0 +1,3 @@
+include run submit config.local.yaml README.md docs/tool_index.md versions/extract_output_schemas.py
+include docs/tool/*.md
+include pipe_scripts/*.py pipe_scripts/*.sh

@@ -79,6 +79,10 @@ Three things are per host rather than global, and each has a reason:
 | `bp_tools` | `tags`, `exclude` | Tools found by intent, over the closed vocabulary in `docs/tool_tags.md` |
 | `bp_setup` | `host`, `repo`, `python`, `variant`, `make_default`, `forget` | Checks the connection chain and saves a working one. A `prelude` (shell run before every command) is set in `.bp-mcp.json` by hand, never through the tool |
 | `bp_runs` | `host`, `project` | Projects, or the runs inside one, under that machine's output root |
+| `bp_doctor` | `variant`, `tool`, `installation`, `job` | Read-only checks on the MCP host. Does not activate environments, submit jobs or inspect remote nodes. |
+| `bp_installations` | `variant`, `tool` | Profiles declared in a local config. Resolve the remote host separately before assuming availability. |
+| `bp_verify_bundle` | `archive`, `sha256` | Check a local tar or digest-indexed directory against a trusted sender digest. Reports the script, wheel, requirements and SIF hashes without extracting or executing code. |
+| `bp_diagnose` | `job`, `step`, `limit`, `host`, `project` | Read-only ID reconciliation with samples. Look for inconsistent or partial steps, unresolved IDs and missing causes. Check logs before retrying. |
 | `bp_status` | `job`, `host`, `project` | Every step with its completion marker, the counts, the run header, and the first failure |
 | `bp_logs` | `job`, `step`, `tail`, `host` | The tail of one step's log. `step` is `001_Tool`, or the tool name alone when unambiguous |
 | `bp_ancestry` | `job`, `id`, `csv`, `host`, `project` | Which design came from which input. With `id`, walks one design back to its inputs showing every parent; without, summarizes the whole graph. `csv=True` writes `ancestry.csv`, one row per link |
@@ -88,7 +92,12 @@ Three things are per host rather than global, and each has a reason:
 | `bp_fetch` | `remote_path`, `local`, `overwrite` | Copies a file or a whole step folder back from the cluster; refuses to overwrite an existing local file unless `overwrite=True` |
 | `bp_resubmit` | `job`, `script`, `keep_dependencies` | Resumes a run that failed partway. SPENDS COMPUTE |
 | `bp_cancel` | `job`, `job_ids`, `confirm` | Without `confirm=True`, names the jobs still queued or running and cancels nothing; with it, cancels only those. DESTROYS WORK |
-| `bp_visualize` | `job`, `step`, `descending` | One step's images inline, plus its interactive page fetched locally |
+| `bp_visualize` | `job`, `step`, `ids`, `streams`, `tables`, `against`, `review`, `mode`, `fetch` | Local or remote review. The second step and review file live on the same host. Use `fetch=False` to leave artifacts there. |
+| `bp_review` | `data` or `path`, optional `folder` | Read a ReviewSet locally. Check the step fingerprint before reusing IDs. |
+| `bp_plan` | `job`, optional `history` | Preview resources and declared counts without launching a job. |
+| `bp_compare` | `job`, `against`, optional `step`, `table`, `column` | Compare two runs on one host. Match by exact ID. |
+| `bp_context` | `job`, `level`, `previous` | Brief, standard, full or delta against the previous cursor. |
+| `bp_handoff` | `job`, `decisions`, `hypotheses`, `questions` | Return a read-only project and run summary. |
 | `bp_project` | `project_dir`, `action` | `survey`, `scaffold`, or `history` on a project folder's documents |
 | `bp_provenance` | `job`, `against` | what produced a run — versions, resolved parameters, environment digests; with `against`, how two runs differ |
 | `bp_reproduce` | `job`, `target` | plan a rerun: the preserved script plus every difference the target would introduce. Submits nothing |

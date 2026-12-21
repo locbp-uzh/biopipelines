@@ -30,6 +30,14 @@ plt.switch_backend('Agg')
 plt.style.use('seaborn-v0_8-whitegrid')
 
 
+def _line_axis(values):
+    """Sort numeric labels numerically while preserving categorical axes."""
+    try:
+        return pd.to_numeric(values)
+    except (TypeError, ValueError):
+        return values
+
+
 class PlotBuilder:
     """Builds plots from a sequence of operations."""
 
@@ -835,7 +843,7 @@ class PlotBuilder:
                     raise ValueError(f"Column '{y_col}' not found in source {i}. Available: {list(df.columns)}")
                 # Try numeric conversion for proper sorting
                 df = df.copy()
-                df[x_col] = pd.to_numeric(df[x_col], errors='ignore')
+                df[x_col] = _line_axis(df[x_col])
                 df = df.sort_values(x_col)
                 dataframes.append(df)
                 source_names.append(self._get_data_source_name(ref))
@@ -862,7 +870,7 @@ class PlotBuilder:
                 raise ValueError(f"Column '{y_col}' not found in data. Available: {list(df.columns)}")
 
             df = df.copy()
-            df[x_col] = pd.to_numeric(df[x_col], errors='ignore')
+            df[x_col] = _line_axis(df[x_col])
             source_names.append(self._get_data_source_name(data_ref))
 
             if color_col and color_col in df.columns:

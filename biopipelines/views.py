@@ -14,6 +14,7 @@ inline; `render()` produces the interactive page and fetches it. An agent should
 the picture in the conversation, the page for the parts a picture cannot carry.
 """
 
+import json
 import re
 
 from biopipelines.remote import quote
@@ -72,17 +73,28 @@ def page_path(output, fs, job_dir, step):
     return fs.join(job_dir, step, "_extras", f"{step}_view.html")
 
 
-def render(ssh, job_dir, step, descending=None, ascending=None, max_items=5, ids=None):
+def render(ssh, job_dir, step, descending=None, ascending=None, max_items=5, ids=None,
+           streams=None, tables=None, against=None, mode="portable", review=None):
     """Build the step's page on the cluster. Returns what happened and where the page is.
 
     It runs on the login node and needs no scheduler, so this works against a job that is still
     in progress — which is the point: a finished step should be shown the moment it finishes,
     not after the campaign ends.
     """
+    from .remote import LocalFS
+    if any(not p or p in (".", "..") or "\\" in p or ":" in p for p in step.split("/")):
+        raise ValueError("Expected a relative step path")
     folder = ssh.join(job_dir, step)
     if not ssh.is_dir(folder):
         return {"ok": False, "failures": [f"no step folder at {folder}"], "output": ""}
 
+    if isinstance(ssh, LocalFS):
+        from .visualize import write_view
+        previews = []
+        page = write_view(folder, sort_spec=descending or ascending, descending=bool(descending),
+                          max_items=max_items, ids=ids, streams=streams, tables=tables,
+                          against=against, mode=mode, review=review, previews=previews)
+        return {"ok": True, "page": page, "images": previews[:MAX_IMAGES]}
     # Not the bare name: a non-interactive ssh has only the system PATH, and bp-visualize
     # lives in the environment. `script()` resolves it beside the host's interpreter.
     binary = ssh.script("bp-visualize") if hasattr(ssh, "script") else "bp-visualize"
@@ -92,10 +104,17 @@ def render(ssh, job_dir, step, descending=None, ascending=None, max_items=5, ids
         parts.append(f"--descending {quote(descending)}")
     elif ascending:
         parts.append(f"--ascending {quote(ascending)}")
-    if max_items:
+    if max_items is not None:
         parts.append(f"--max-items {int(max_items)}")
     if ids:
         parts.append("--ids " + quote(",".join(ids)))
+    for key, value in (("streams", streams), ("tables", tables)):
+        if value:
+            parts.append("--" + key + " " + quote(",".join(value)))
+    for key, value in (("mode", mode), ("against", against), ("review", review)):
+        if value:
+            parts.append("--" + key + " " + quote(value))
+    parts.append("--report-images")
 
     command = " ".join(parts)
     code, out, err = ssh.run(command, timeout=max(ssh.timeout, 300))
@@ -103,7 +122,9 @@ def render(ssh, job_dir, step, descending=None, ascending=None, max_items=5, ids
     if code != 0:
         return {"ok": False, "failures": [f"bp-visualize exited {code}"], "output": combined,
                 "command": command}
-    return {"ok": True, "failures": [], "output": combined, "command": command,
+    images = next((json.loads(line[10:]) for line in reversed(out.splitlines())
+                   if line.startswith("BP_IMAGES ")), [])
+    return {"ok": True, "failures": [], "output": combined, "command": command, "images": images,
             "page": page_path(combined, ssh, job_dir, step)}
 
 
@@ -125,7 +146,7 @@ def summarize(result, page_local=None, shown=(), skipped=()):
     if skipped:
         lines.append("  too large to show inline, in the page instead: " + ", ".join(skipped))
     if not shown:
-        lines.append("  This step wrote no image files, so there is nothing to show inline. "
+        lines.append("  No selected image preview available, nothing to show inline. "
                      "The page carries the structure views, which are interactive and only "
                      "render in a browser.")
     return "\n".join(lines)

@@ -136,18 +136,13 @@ fi
 
 mkdir -p "$JOB_QUEUE_DIR" "$RESULTS_DIR"
 
-# If user gave -f, use it; otherwise write SEQUENCE to a temp FASTA
+# The service owns its queue copy.
+job_id="msa_$(date +%s)_$$"
+fasta_file="$JOB_QUEUE_DIR/$job_id.fasta"
 if [[ -n "$FASTA_FILE" ]]; then
-  fasta_file="$FASTA_FILE"
+  cp "$FASTA_FILE" "$fasta_file"
 else
-  job_id="msa_$(date +%s)_$$"
-  fasta_file="$JOB_QUEUE_DIR/$job_id.fasta"
-  echo ">query_sequence" > "$fasta_file"
-  echo "$SEQUENCE"       >> "$fasta_file"
-fi
-
-if [[ -z "$job_id" ]]; then
-  job_id="msa_$(date +%s)_$$"
+  printf '>query_sequence\n%s\n' "$SEQUENCE" > "$fasta_file"
 fi
 
 MAX_RETRIES=3
@@ -170,7 +165,8 @@ while [[ $retry_count -lt $MAX_RETRIES ]]; do
     echo "output_format=$OUTPUT_FORMAT"
     echo "output_path=$OUTPUT_PATH"
     echo "submitted=$(date '+%Y-%m-%d %H:%M:%S')"
-  } > "$job_file"
+  } > "$job_file.tmp"
+  mv "$job_file.tmp" "$job_file"
 
   log "Job submitted with ID: $job_id"
   log "Waiting for results..."
@@ -181,10 +177,15 @@ while [[ $retry_count -lt $MAX_RETRIES ]]; do
   while true; do
     if [[ -f "$status_file" ]]; then
       status=$(sed -n '1p' "$status_file")
+      if [[ "$status" == "PARTIAL" ]] || grep -q '^partial=' "$status_file"; then
+        log "Partial output for $job_id"
+        exit 1
+      fi
       if [[ "$status" == "SUCCESS" ]]; then
         elapsed_time=$(($(date +%s) - start_time))
         if [[ -n "$OUTPUT_PATH" ]]; then
           # Server already copied the file to OUTPUT_PATH
+          [[ -s "$OUTPUT_PATH" ]] || { log "Missing result"; exit 1; }
           log "Results saved to: $OUTPUT_PATH (completed in ${elapsed_time}s)"
 
           # Cleanup: delete status file (server already cleaned up result file)
@@ -194,6 +195,7 @@ while [[ $retry_count -lt $MAX_RETRIES ]]; do
           # pick up output_file=… for backward compatibility (when no OUTPUT_PATH specified)
           result_file=$(sed -n '2p' "$status_file" | cut -d'=' -f2)
           log "Results ready: $result_file (completed in ${elapsed_time}s)"
+          [[ -s "$result_file" ]] || { log "Missing result"; exit 1; }
           # Cleanup status file but keep result in server location
           rm -f "$status_file"
         fi
@@ -218,8 +220,13 @@ while [[ $retry_count -lt $MAX_RETRIES ]]; do
         fi
       fi
     fi
-    # No timeout - wait indefinitely for server to process
-    # SLURM job timeout will handle any issues
+    pulse="$RESULTS_DIR/$job_id.heartbeat"
+    now=$(date +%s)
+    if (( now - start_time >= ${BP_MSA_TIMEOUT:-3600} )) ||
+       { [[ -f "$pulse" ]] && (( now - $(stat -c %Y "$pulse") > 180 )); }; then
+      log "Service timeout or lost heartbeat for $job_id"
+      exit 1
+    fi
     sleep 5
   done
 done

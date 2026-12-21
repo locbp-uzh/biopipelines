@@ -1,0 +1,192 @@
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+#review{--ink:#15313a;--sea:#006958;--border:#cfdddb;color:var(--ink);font:14px/1.45 system-ui,sans-serif;background:#f3f7f5;border:1px solid var(--border);border-radius:14px;overflow:hidden;margin:18px 0 30px}
+#review *{box-sizing:border-box}
+#review header,#review footer,#review .tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:12px 16px}
+#review header{background:#123842;color:white;padding:18px}
+#review header strong{font-size:20px;letter-spacing:-.6px}
+#review header small{color:#c2ede3}
+#review .push{margin-left:auto}
+#review :is(input,select,button,textarea){font:inherit;color:var(--ink);border:1px solid #b6cbc6;border-radius:6px;background:white;padding:6px 9px;max-width:100%}
+#review button,#review summary{cursor:pointer}
+#review button:hover,#review button:focus-visible{border-color:var(--sea);box-shadow:0 0 0 2px #bce4d9}
+#review button.primary{background:var(--sea);color:white;border-color:var(--sea)}
+#review .duo{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:0 14px 12px}
+#review .pane,#review details{background:white;border:1px solid var(--border);border-radius:9px;min-width:0;padding:12px}
+#review .pane .tools{padding:4px 0}
+#review .pane select{max-width:42%}
+#review canvas.plot{width:100%;height:225px;cursor:crosshair}
+#review .mol{height:230px;position:relative;overflow:hidden;background:#f7f9fa}
+#review .mol:empty{display:none}
+#review .wrap{max-height:370px;overflow:auto;background:white}
+#review table{font:inherit;font-variant-numeric:tabular-nums;white-space:nowrap;width:100%;border-collapse:collapse;margin:0}
+#review :is(td,th){text-align:left;padding:8px 11px;border:0;border-bottom:1px solid #e3ece8;overflow:hidden;text-overflow:ellipsis;max-width:280px}
+#review th{background:#e3eeeb;position:sticky;top:0;cursor:pointer;z-index:1}
+#review tr{cursor:pointer;background:white}
+#review .active td{background:#d4f3ea}
+#review tr:hover td{background:#e9f6f2}
+#review pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:200px;overflow:auto;margin:6px 0;color:inherit;background:transparent}
+#review details{margin:10px 14px}
+#review summary{font-weight:600}
+#review .muted{color:#526c74;font-size:12px}
+#review .diff{color:#963b15;font-weight:600}
+#review [hidden]{display:none!important}
+#review footer{border-top:1px solid var(--border)}
+#review input[type=checkbox]{accent-color:var(--sea)}
+@media(max-width:760px){#review .duo{grid-template-columns:1fr}#review .push{margin-left:0}}
+</style>
+<section id="review" aria-label="Results review">
+<header><strong>Results review</strong><small id="rv-scope"></small><button class="push" id="rv-compare">Compare selected</button><button id="rv-clear">Clear selection</button></header>
+<div class="tools"><input id="rv-search" type="search" placeholder="Find ID or value" aria-label="Search results">
+<select id="rv-field" aria-label="Metric filter"></select><input id="rv-min" type="number" placeholder="Min" aria-label="Minimum" style="width:90px"><input id="rv-max" type="number" placeholder="Max" aria-label="Maximum" style="width:90px">
+<select id="rv-status" aria-label="Review status"><option value="">Any status</option><option>Favorite</option><option>Review</option><option>Excluded</option><option>Selected</option></select>
+<button id="rv-reset">Reset filters</button></div>
+<div class="duo"><div class="pane"><strong>Distribution</strong>
+<div class="tools">X <select id="rv-x" aria-label="X axis"></select> Y <select id="rv-y" aria-label="Y axis"></select></div>
+<canvas class="plot" id="rv-plot" aria-label="Scatter plot of visible rows"></canvas>
+<div class="muted" id="rv-hover">Select a point to inspect its record.</div></div>
+<div class="pane"><strong id="rv-focus"></strong><div id="rv-mol" class="mol"></div>
+<img id="rv-image" hidden alt="Selected result" style="max-width:100%;max-height:220px"><pre id="rv-values"></pre>
+<div class="tools"><select id="rv-mark" aria-label="Annotation"><option value="">Unmarked</option><option>Favorite</option><option>Review</option><option>Excluded</option></select><input id="rv-note" placeholder="Note for this ID" aria-label="Note for this ID"></div>
+<label id="rv-files" hidden>Load missing previews locally <input id="rv-load" type="file" multiple></label></div></div>
+<details id="rv-pair" hidden open><summary>Side-by-side comparison</summary>
+<div class="tools"><select id="rv-left" aria-label="Left ID"></select><select id="rv-right" aria-label="Right ID"></select><label><input id="rv-overlay" type="checkbox"> Overlay in original coordinates</label></div>
+<div class="duo"><div class="mol" id="rv-a"></div><div class="mol" id="rv-b"></div></div><pre id="rv-diff"></pre><div class="wrap"><table id="rv-cmp"></table></div></details>
+<details><summary>Columns and provenance</summary><div id="rv-cols" class="tools"></div><pre id="rv-origin"></pre></details>
+<div class="tools"><strong id="rv-count" aria-live="polite"></strong><button id="rv-all">Select filtered</button><button id="rv-export">Export CSV</button><button class="push" id="rv-back">Previous</button><span id="rv-page"></span><button id="rv-next">Next</button></div>
+<div class="wrap"><table id="rv-table"></table></div>
+<footer><input id="rv-name" placeholder="Review name" value="review" aria-label="Review name" size="14"><input id="rv-author" placeholder="Author" value="human" aria-label="Author" size="10"><strong id="rv-picked"></strong>
+<button id="rv-save" class="push">Save ReviewSet</button><button id="rv-copy" class="primary">Copy to agent</button></footer>
+<div id="rv-msg" role="status" style="padding:0 16px 10px"></div><textarea id="rv-text" hidden readonly aria-label="Copy review JSON" style="width:100%"></textarea>
+</section>
+<script type="application/json" id="rv-data">__REVIEW_DATA__</script>
+<script>
+window.addEventListener('DOMContentLoaded',()=>{
+ const D=JSON.parse(document.getElementById('rv-data').textContent), $=s=>document.getElementById('rv-'+s);
+ const rows=D.groups.flatMap((g,i)=>g.rows.map(r=>({...r,source:g.source,group:i})));
+ const label=r=>(D.groups.length>1?String.fromCharCode(65+r.group)+' · ':'')+r.id;
+ const numeric=v=>v!=null&&String(v).trim()!==''&&Number.isFinite(Number(v));
+ const columns=[...new Set(rows.flatMap(r=>Object.keys(r.values)))], nums=columns.filter(c=>rows.some(r=>numeric(r.values[c])));
+ const shown=new Set(columns.slice(0,10)), chosen=new Set(), marks=new Map(), size=30;
+ let focus=rows[0], visible=[], page=0, sort='', direction=1, points=[];
+ function options(node,items){node.replaceChildren(...items.map(([v,t])=>new Option(t,v)))}
+ function cell(tr,key,text){const el=document.createElement(key); el.textContent=text??'—';tr.append(el);return el}
+ function mark(r){return marks.get(r)||{status:'',note:''}}
+ function select(r,b){if(b)chosen.add(r);else chosen.delete(r);$('picked').textContent=chosen.size+' selected'}
+ function download(file,text,mime){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type:mime}));a.download=file;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
+ function review(){
+  if(!chosen.size){$('msg').textContent='Select at least one ID first.';return}
+  if(!$('author').value.trim()){$('msg').textContent='Enter a review author.';return}
+  const items=[...chosen].map(r=>({id:r.id,job:r.source.job,step:r.source.step,version:r.source.version,...mark(r)}));
+  return JSON.stringify({schema:D.schema,name:$('name').value,author:$('author').value,created:new Date().toISOString(),
+    filters:{initial:D.filters,search:$('search').value,metric:$('field').value,min:$('min').value,max:$('max').value,status:$('status').value,sort,direction},items},null,2)
+ }
+ $('save').onclick=()=>{const s=review();if(s)download(($('name').value||'review')+'.json',s,'application/json')};
+ $('copy').onclick=async()=>{const s=review();if(!s)return;try{await navigator.clipboard.writeText(s);$('msg').textContent='ReviewSet copied. Paste it into your conversation.'}catch{$('text').hidden=false;$('text').value=s;$('text').select();$('msg').textContent='Copy the selected JSON.'}};
+ $('scope').textContent=D.mode+' · '+D.groups.map(g=>g.source.job+' / '+g.source.step).join(' vs ');
+ $('origin').textContent=JSON.stringify(D.groups.map(g=>g.source),null,2);
+ if(D.review){$('name').value=D.review.name||'review';$('author').value=D.review.author;
+  for(const item of D.review.items){const r=rows.find(v=>v.id===item.id&&v.source.version===item.version);if(r){select(r,true);marks.set(r,{status:item.status||'',note:item.note||''})}}}
+ options($('field'),[['','Metric filter'],...nums.map(c=>[c,c])]);
+ for(const key of ['x','y'])options($(key),[['','Row number'],...nums.map(c=>[c,c])]);
+ $('x').value=nums.length>1?nums[0]:'';$('y').value=nums.at(-1)||'';
+ for(const c of columns){const el=document.createElement('label'),box=document.createElement('input');box.type='checkbox';box.checked=shown.has(c);
+  box.onchange=()=>{if(box.checked)shown.add(c);else shown.delete(c);table()};el.append(box,c);$('cols').append(el)}
+ const viewers={};
+ function model(r){return r.assets.find(a=>['pdb','cif','pqr'].includes(a.format)&&a.text)}
+ function sequence(r){const a=r.assets.find(a=>['fa','faa','fasta'].includes(a.format)&&a.text);
+  return a?a.text.split(/\r?\n/).filter(s=>!s.startsWith('>')).join(''):String(Object.entries(r.values).find(([k])=>/\.(sequence|seq)$/.test(k))?.[1]||'')}
+ function drawMol(id,r,other){
+  const node=$(id),a=model(r);node.hidden=!a;
+  if(!a)return;
+  if(!window.$3Dmol){node.textContent='3D library unavailable';return}
+  try{const v=viewers[id]||=$3Dmol.createViewer(node,{backgroundColor:'white'});v.clear();v.resize();
+   for(const [i,m] of [a,other&&model(other)].entries())if(m){const obj=v.addModel(m.text,m.format==='cif'?'cif':'pdb');
+    const color=i?'#db7536':'#008376';
+    obj.setStyle({},obj.selectedAtoms({}).length===1?{sphere:{radius:.55,color}}:{cartoon:{color},stick:{radius:0.07}})}
+   v.zoomTo();v.render();return v
+  }catch{node.textContent='Preview unavailable';delete viewers[id]}
+ }
+ function inspect(r){
+  focus=r;$('focus').textContent=label(r);$('mark').value=mark(r).status;$('note').value=mark(r).note;
+  $('values').textContent=[...Object.entries(r.values).map(([k,v])=>k+'  '+v),sequence(r),...r.assets.filter(a=>!a.text).map(a=>'Load '+a.name)].filter(Boolean).join('\n');
+  const img=r.assets.find(a=>a.image&&a.text);$('image').hidden=!img;
+  if(img)$('image').src='data:image/'+img.format+';base64,'+img.text;
+  drawMol('mol',r);table();plot()
+ }
+ $('files').hidden=!rows.some(r=>r.assets.some(a=>!a.text));
+ $('load').onchange=async e=>{for(const f of e.target.files){const list=rows.flatMap(r=>r.assets).filter(a=>a.name===f.name);
+   if(list.length===1){if(list[0].image){const reader=new FileReader();reader.onload=()=>{list[0].text=reader.result.split(',')[1];inspect(focus)};reader.readAsDataURL(f)}
+    else list[0].text=await f.text()}else $('msg').textContent='No unique match for '+f.name}inspect(focus)};
+ function annotate(){marks.set(focus,{status:$('mark').value,note:$('note').value});select(focus,true);refresh()}
+ $('mark').onchange=annotate;$('note').onchange=annotate;
+ let linked=false;
+ function compare(){
+  const a=rows[+$('left').value],b=rows[+$('right').value];if(!a||!b)return;
+  const overlay=$('overlay').checked, v=drawMol('a',a,overlay?b:null),w=drawMol('b',b);$('b').hidden=overlay||!model(b);
+  if(!linked&&v&&w&&v.linkViewer){v.linkViewer(w);w.linkViewer(v);linked=true}
+  const sa=sequence(a),sb=sequence(b);
+  $('diff').textContent=sa&&sb?[sa,Array.from({length:Math.max(sa.length,sb.length)},(_,i)=>sa[i]===sb[i]?' ':'^').join(''),sb,'Position-wise differences, no alignment'].join('\n'):'';
+  const t=$('cmp');t.replaceChildren();const tr=t.insertRow();for(const h of ['Field',label(a),label(b),'B − A'])cell(tr,'th',h);
+  const vals=r=>({...r.values,...Object.fromEntries(Object.entries(r.source.parameters).map(([k,v])=>['Parameter · '+k,JSON.stringify(v)])),Job:r.source.job,Step:r.source.step,Installation:r.source.installation,Version:r.source.release});
+  const x=vals(a),y=vals(b);
+  for(const k of new Set([...Object.keys(x),...Object.keys(y)])){const tr=t.insertRow();if(x[k]!==y[k])tr.className='diff';
+   for(const v of [k,x[k],y[k],k!=='Version'&&numeric(x[k])&&numeric(y[k])?+(y[k]-x[k]).toPrecision(6):''])cell(tr,'td',v)}
+ }
+ $('compare').onclick=()=>{if(chosen.size<2){$('msg').textContent='Select two or more IDs to compare.';return}
+  const list=[...chosen].map(r=>[rows.indexOf(r),label(r)]);for(const k of ['left','right'])options($(k),list);
+  $('right').selectedIndex=1;$('pair').hidden=false;$('pair').open=true;compare();$('pair').scrollIntoView({block:'nearest'})};
+ for(const k of ['left','right','overlay'])$(k).onchange=compare;
+ function table(){
+  const t=$('table');t.replaceChildren();const tr=t.insertRow();
+  for(const k of ['Pick','ID','Status',...shown]){const h=cell(tr,'th',k+(sort===k?(direction>0?' ↑':' ↓'):''));if(k!=='Pick')h.onclick=()=>{direction=sort===k?-direction:1;sort=k;refresh()}}
+  const pages=Math.max(1,Math.ceil(visible.length/size));page=Math.min(page,pages-1);
+  for(const r of visible.slice(page*size,(page+1)*size)){
+   const tr=t.insertRow();if(focus===r)tr.className='active';tr.tabIndex=0;
+   tr.onclick=()=>inspect(r);tr.onkeydown=e=>{if(e.key==='Enter')inspect(r)};
+   const box=document.createElement('input');box.type='checkbox';box.checked=chosen.has(r);box.setAttribute('aria-label','Select '+label(r));
+   box.onclick=e=>{e.stopPropagation();select(r,box.checked);if($('status').value==='Selected')refresh();else plot()};cell(tr,'td','').append(box);
+   for(const v of [label(r),mark(r).status,...[...shown].map(k=>r.values[k])])cell(tr,'td',v)
+  }
+  $('page').textContent=(page+1)+' / '+pages;$('back').disabled=!page;$('next').disabled=page+1>=pages;
+  $('count').textContent=visible.length+' of '+rows.length+' loaded IDs'
+ }
+ function plot(){
+  const canvas=$('plot'),w=canvas.width=canvas.clientWidth*2,h=canvas.height=450,c=canvas.getContext('2d');
+  const axis=(k,r,i)=>$(k).value?r.values[$(k).value]:i+1;
+  points=[];let xl=Infinity,xh=-Infinity,yl=Infinity,yh=-Infinity;
+  visible.forEach((r,i)=>{const x=axis('x',r,i),y=axis('y',r,i);if(!numeric(x)||!numeric(y))return;
+   xl=Math.min(xl,x);xh=Math.max(xh,x);yl=Math.min(yl,y);yh=Math.max(yh,y);points.push({x,y,r,i})});
+  c.fillStyle='#45656b';c.font='22px system-ui';if(!points.length){c.fillText('No numeric pairs',25,60);return}
+  for(let j=0;j<=4;j++){const y=35+90*j;c.fillStyle='#e0ebe9';c.fillRect(92,y,w-125,2);c.fillStyle='#45656b';c.fillText(String(+(yh-(yh-yl)*j/4).toPrecision(3)),2,y+6)}
+  c.fillText(String(+xl.toPrecision(4)),88,h-10);c.textAlign='right';c.fillText(String(+xh.toPrecision(4)),w-18,h-10);
+  for(const p of points){p.px=96+(w-135)*(xh===xl?.5:(p.x-xl)/(xh-xl));p.py=395-360*(yh===yl?.5:(p.y-yl)/(yh-yl));
+   c.fillStyle=chosen.has(p.r)?'#ae4c12':p.r.group?'#8251a9':'#008575';c.beginPath();c.arc(p.px,p.py,focus===p.r?12:7,0,7);c.fill();if(focus===p.r){c.lineWidth=3;c.stroke()}}
+ }
+ function nearest(e){return points.find(p=>Math.hypot(p.px-2*e.offsetX,p.py-2*e.offsetY)<17)}
+ $('plot').onmousemove=e=>{const p=nearest(e);$('hover').textContent=p?label(p.r)+' · '+p.x+' / '+p.y:'Select a point to inspect its record.'};
+ $('plot').onclick=e=>{const p=nearest(e);if(p){page=Math.floor(p.i/size);select(p.r,true);inspect(p.r)}};
+ function refresh(){
+  const q=$('search').value.toLowerCase(),f=$('field').value,min=$('min').value,max=$('max').value,status=$('status').value;
+  visible=rows.filter(r=>(!q||[r.id,...Object.values(r.values)].some(v=>String(v).toLowerCase().includes(q)))&&
+   (!status||(status==='Selected'?chosen.has(r):mark(r).status===status))&&
+   (!f||(numeric(r.values[f])&&(min===''||+r.values[f]>=+min)&&(max===''||+r.values[f]<=+max))));
+  const val=r=>sort==='ID'?r.id:sort==='Status'?mark(r).status:r.values[sort];
+  if(sort)visible.sort((a,b)=>direction*(numeric(val(a))&&numeric(val(b))?val(a)-val(b):String(val(a)??'').localeCompare(String(val(b)??''))));
+  page=0;
+  $('focus').parentElement.hidden=!visible.length;
+  if(visible.length&&!visible.includes(focus))inspect(visible[0]);else{table();plot()}
+ }
+ for(const k of ['search','field','min','max','status'])$(k).oninput=refresh;
+ for(const k of ['x','y'])$(k).onchange=plot;
+ $('all').onclick=()=>{for(const r of visible)select(r,true);table();plot()};
+ $('clear').onclick=()=>{chosen.clear();$('picked').textContent='0 selected';$('pair').hidden=true;refresh()};
+ $('back').onclick=()=>{page--;table()};$('next').onclick=()=>{page++;table()};
+ $('reset').onclick=()=>{for(const k of ['search','field','min','max','status'])$(k).value='';sort='';refresh()};
+ $('export').onclick=()=>{const quote=x=>{let v=String(x??'');if(!numeric(v)&&/^\s*[=+@-]/.test(v))v="'"+v;return '"'+v.replaceAll('"','""')+'"'};
+ const data=[['job','step','id','status','note',...shown],...visible.map(r=>[r.source.job,r.source.step,r.id,mark(r).status,mark(r).note,...[...shown].map(k=>r.values[k])])];
+ download('results.csv',data.map(line=>line.map(quote).join(',')).join('\r\n'),'text/csv')};
+ window.addEventListener('resize',plot);
+ $('picked').textContent=chosen.size+' selected';refresh();inspect(focus)
+});
+</script>

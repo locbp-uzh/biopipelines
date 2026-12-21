@@ -102,7 +102,7 @@ class Plot(BaseConfig):
     """
 
     TOOL_NAME = "Plot"
-    TOOL_VERSION = "1.0"
+    TOOL_VERSION = "1.1"
 
     @classmethod
     def _install_script(cls, folders, env_manager="mamba", force_reinstall=False, **kwargs):

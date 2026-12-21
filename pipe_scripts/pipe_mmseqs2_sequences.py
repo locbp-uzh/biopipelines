@@ -19,6 +19,8 @@ import subprocess
 import tempfile
 import time
 import random
+import csv
+from pathlib import Path
 
 # Sent on every request to a ColabFold-protocol MSA server. api.colabfold.com is
 # a free community service; an unidentified client is one its operators cannot
@@ -29,6 +31,7 @@ COLABFOLD_USER_AGENT = ("biopipelines/1.0 (LOCBP, University of Zurich; "
 # Add repo root to path so biopipelines package is importable
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from biopipelines.biopipelines_io import lookup_table_value
+from biopipelines import msa_integrity as integrity
 
 def log(message):
     """Log with timestamp."""
@@ -816,7 +819,7 @@ def submit_batch_job(server_dir, seqs, output_format, output_dir):
     queue_dir = os.path.join(server_dir, "job_queue")
     os.makedirs(queue_dir, exist_ok=True)
     os.makedirs(output_dir, exist_ok=True)
-    job_id = f"msa_{int(time.time())}_{os.getpid()}"
+    job_id = f"msa_{time.time_ns()}_{os.getpid()}"
 
     # Multi-FASTA with sequential-integer headers; the server names each result
     # "<alias>.<ext>". Lives in the queue dir so the server can read it.
@@ -840,26 +843,88 @@ def submit_batch_job(server_dir, seqs, output_format, output_dir):
     return job_id
 
 def wait_for_status(server_dir, job_id, timeout):
-    """Block until the server writes <job_id>.status; return its first line
-    (SUCCESS/FAILED) or None on timeout. Removes the status file once read."""
-    status_file = os.path.join(server_dir, "results", f"{job_id}.status")
-    start = time.time()
+    results = Path(server_dir) / "results"
+    status = results / f"{job_id}.status"
+    heartbeat = results / f"{job_id}.heartbeat"
+    deadline = time.monotonic() + timeout
     while True:
-        if os.path.exists(status_file):
-            try:
-                with open(status_file) as f:
-                    status = f.readline().strip()
-            except Exception:
-                status = ""
-            try:
-                os.remove(status_file)
-            except OSError:
-                pass
-            return status or "FAILED"
-        if time.time() - start > timeout:
-            log(f"ERROR: timeout ({timeout}s) waiting for job {job_id}")
+        if status.is_file():
+            lines = status.read_text().splitlines()
+            if lines and lines[0].startswith("FAILED"):
+                return " ".join(lines)
+            if lines and lines[0] in ("SUCCESS", "PARTIAL"):
+                if lines[0] == "SUCCESS" and any(s.startswith("partial=") for s in lines):
+                    return "PARTIAL"
+                return lines[0] if lines[0] != "FAILED" else " ".join(lines)
+        if heartbeat.is_file() and time.time() - heartbeat.stat().st_mtime > 180:
+            owner = heartbeat.read_text().strip()
+            state = "unknown"
+            if owner.isdecimal() and shutil.which("sacct"):
+                try:
+                    proc = subprocess.run(["sacct", "-X", "-j", owner, "-n", "-o", "State"],
+                                          capture_output=True, text=True, timeout=10)
+                    state = proc.stdout.strip() or state
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            return f"FAILED stale heartbeat, scheduler state {state}"
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             return None
-        time.sleep(5)
+        time.sleep(min(5, remaining))
+
+
+def materialize(source, target, sid, sequence, mask):
+    integrity.validate(source, sequence)
+    with integrity.staged(target, alignment=True) as tmp:
+        writer = write_a3m_output if target.endswith(".a3m") else convert_a3m_to_csv_format
+        if not writer(str(source), sid, tmp, mask):
+            raise ValueError("Conversion failed")
+        integrity.validate(tmp, sequence)
+    integrity.record(target + ".state.json", {"mask": mask, "digest": integrity.fingerprint(target)})
+    return dict(id=sid, sequence=sequence, file=target)
+
+
+def reuse(target, sid, sequence, mask):
+    state = integrity.read_record(target + ".state.json")
+    if os.path.isfile(target) and state.get("mask") == mask:
+        try:
+            integrity.validate(target, sequence)
+            if (not state and not os.path.exists(target + ".state.json")) or state.get("digest") == integrity.fingerprint(target):
+                return dict(id=sid, sequence=sequence, file=target)
+        except (OSError, ValueError, csv.Error):
+            pass
+    raw = Path(target).parent / ".raw" / (sid + ".a3m")
+    candidates = [raw]
+    if target.endswith(".csv") and not mask:
+        candidates.append(Path(target).with_suffix(".a3m"))
+    for source in candidates:
+        if source.is_file():
+            try:
+                return materialize(source, target, sid, sequence, mask)
+            except (ValueError, csv.Error):
+                continue
+    return None
+
+
+def recover_staging(server_dir, output_dir, sequences):
+    """Salvage complete files if a client stopped before publishing its map."""
+    record = integrity.read_record(Path(output_dir) / ".incoming.json")
+    folder = record.get("folder", "")
+    if not folder.startswith("client_out_") or "/" in folder or chr(92) in folder:
+        return
+    staging = Path(server_dir) / "results" / folder
+    for alias, sid in enumerate(record.get("ids", [])):
+        source = staging / f"{alias}.a3m"
+        if sid not in sequences or not source.is_file():
+            continue
+        target = Path(output_dir) / ".raw" / f"{sid}.a3m"
+        try:
+            with integrity.staged(target, alignment=True) as tmp:
+                shutil.copyfile(source, tmp)
+                integrity.validate(tmp, sequences[sid])
+        except (csv.Error, ValueError):
+            log(f"Ignoring invalid staged result for {sid}")
+
 
 def main():
     parser = argparse.ArgumentParser(description='Process sequences through MMseqs2 server')
@@ -868,6 +933,7 @@ def main():
     parser.add_argument('client_script', help='Path to MMseqs2 client script')
     parser.add_argument('--output_format', default='csv', choices=['csv', 'a3m'],
                        help='Output format from server (default: csv)')
+    parser.add_argument('--timeout', type=int, default=3600)
     parser.add_argument('--server_dir', required=True,
                        help='Path to MMseqs2 server directory for timestamp files')
     parser.add_argument('--server_url', default=None,
@@ -891,7 +957,7 @@ def main():
 
     # Read input sequences
     try:
-        sequences_df = pd.read_csv(args.sequences_csv)
+        sequences_df = pd.read_csv(args.sequences_csv, dtype=str, keep_default_na=False)
         log(f"Loaded {len(sequences_df)} sequences")
     except Exception as e:
         log(f"ERROR: Failed to read sequences CSV: {str(e)}")
@@ -973,12 +1039,9 @@ def main():
     # the upstream missing table is not a failure -- there was nothing to search.
     requested_any = len(sequences_df) > 0
 
-    # Check server status before starting
-    if args.server_url:
-        log(f"Using remote MSA server {args.server_url}; no local server needed")
-    else:
-        log("Checking server status before starting submissions...")
-        check_and_resubmit_server(args.server_dir)
+    if sequences_df["id"].duplicated().any() or any(
+            not i or "/" in i or chr(92) in i for i in sequences_df["id"]):
+        raise ValueError("Invalid or duplicate input id")
 
     output_dir = os.path.dirname(args.output_msa_csv)
     os.makedirs(output_dir, exist_ok=True)
@@ -990,6 +1053,7 @@ def main():
     # so its headers survive.
     emit_ext = args.output_format
 
+    recover_staging(args.server_dir, output_dir, dict(zip(sequences_df["id"], sequences_df["sequence"])))
     all_msa_rows = []
     pending = []   # (sequence_id, sequence) still needing an MSA
     for _, row in sequences_df.iterrows():
@@ -997,89 +1061,66 @@ def main():
         sequence = row['sequence']
         individual_msa_file = os.path.join(output_dir, f"{sequence_id}.{emit_ext}")
 
-        if os.path.exists(individual_msa_file):
-            try:
-                query_seq = read_existing_query(individual_msa_file, emit_ext)
-                if query_seq:
-                    all_msa_rows.append({
-                        'id': sequence_id,
-                        'sequence': query_seq,
-                        'file': individual_msa_file,
-                    })
-                    log(f"Reused existing MSA for {sequence_id}")
-                    continue
-                log(f"WARNING: existing MSA for {sequence_id} malformed, will reprocess")
-            except Exception as e:
-                log(f"WARNING: could not read existing MSA for {sequence_id}: {e}, will reprocess")
-        pending.append((sequence_id, sequence))
+        existing = reuse(individual_msa_file, sequence_id, sequence, mask_data.get(sequence_id))
+        if existing:
+            all_msa_rows.append(existing)
+        else:
+            pending.append((sequence_id, sequence))
 
-    # --- Phase 2: submit ALL pending sequences as ONE multi-FASTA job and wait.
-    # mmseqs2 is many-against-many, so the server runs a single colabfold_search
-    # over the whole set (the expensive index sweep is amortised across every
-    # sequence) instead of one search per sequence. ---
-    if pending:
-        # A ColabFold-protocol server always returns a3m; csv is produced locally
-        # by converting it. The local server honours output_format directly.
-        ext = "a3m" if args.server_url else args.output_format
-        # Unique per-invocation staging dir so concurrent client pipelines (same
-        # seq ids from different runs) don't clobber each other's results.
-        staging = os.path.join(args.server_dir, "results",
-                               f"client_out_{int(time.time())}_{os.getpid()}")
-        os.makedirs(staging, exist_ok=True)
-
-        log(f"Submitting batch of {len(pending)} sequence(s) as one job")
-        # Generous timeout: one amortised search, but a large set on a busy node
-        # can still take a while; scale with batch size.
-        timeout = max(7200, 120 * len(pending))
+    log(f"Selected {len(sequences_df)}, recovered {len(all_msa_rows)}, pending {len(pending)}")
+    if pending and not args.server_url:
+        check_and_resubmit_server(args.server_dir)
+    chunk = int(os.getenv("BP_MSA_BATCH_SIZE", "1024"))
+    if chunk <= 0:
+        raise ValueError("BP_MSA_BATCH_SIZE must be positive")
+    failed = False
+    for start in range(0, len(pending), chunk):
+        batch = pending[start:start + chunk]
+        os.makedirs(os.path.join(args.server_dir, "results"), exist_ok=True)
+        staging = tempfile.mkdtemp(prefix="client_out_", dir=os.path.join(args.server_dir, "results"))
+        incoming = Path(output_dir) / ".incoming.json"
+        integrity.record(incoming, {"folder": Path(staging).name, "ids": [sid for sid, _ in batch]})
         if args.server_url:
-            ok = submit_batch_http(args.server_url, pending, staging, timeout,
+            ok = submit_batch_http(args.server_url, batch, staging, args.timeout,
                                    os.environ.get("MMSEQS2_SERVER_USER"),
                                    os.environ.get("MMSEQS2_SERVER_PASSWORD"))
-            job_id = args.server_url
-            status = None if not ok else "SUCCESS"
+            status = "SUCCESS" if ok else "FAILED HTTP batch"
         else:
-            job_id = submit_batch_job(args.server_dir, pending, ext, staging)
-            status = wait_for_status(args.server_dir, job_id, timeout)
-
-        if status is None or status.startswith("FAILED"):
-            log(f"ERROR: batch job {job_id} did not succeed (status: {status})")
-            cause = "batch timeout" if status is None else status.replace("\n", " ")
-            for sequence_id, _seq in pending:
-                missing_rows.append({'id': sequence_id, 'removed_by': 'MMseqs2',
-                                     'kind': 'failure', 'cause': cause})
-        else:
-            # Collect each sequence's result, apply masking, write the tool output.
-            # Results are named by the sequential alias (the FASTA header), so map
-            # alias index -> real sequence id by enumerating `pending` in order.
-            for alias, (sequence_id, _seq) in enumerate(pending):
-                produced = os.path.join(staging, f"{alias}.{ext}")
-                individual_msa_file = os.path.join(output_dir, f"{sequence_id}.{emit_ext}")
-                if not os.path.exists(produced):
-                    log(f"WARNING: no MSA produced for {sequence_id} (alias {alias})")
-                    missing_rows.append({'id': sequence_id, 'removed_by': 'MMseqs2',
-                                         'kind': 'failure', 'cause': 'no MSA produced'})
-                    continue
-                mask_positions = mask_data.get(sequence_id, None)
-                if emit_ext == 'a3m':
-                    # Source is a3m whenever a3m is requested, so no conversion.
-                    msa_rows = write_a3m_output(produced, sequence_id, individual_msa_file, mask_positions)
-                elif ext == 'a3m':
-                    msa_rows = convert_a3m_to_csv_format(produced, sequence_id, individual_msa_file, mask_positions)
-                else:
-                    msa_rows = process_csv_output(produced, sequence_id, individual_msa_file, mask_positions)
-                all_msa_rows.extend(msa_rows)
-                try:
-                    os.remove(produced)
-                except OSError:
-                    pass
-                log(f"Completed sequence {sequence_id}: {len(msa_rows)} MSA entries")
-
-        # Remove the now-empty per-invocation staging dir.
+            job_id = submit_batch_job(args.server_dir, batch, "a3m", staging)
+            status = wait_for_status(args.server_dir, job_id, args.timeout)
+        if status != "SUCCESS":
+            failed = True
+            log(f"Batch incomplete: {status or 'timeout'}")
+        for alias, (sid, seq) in enumerate(batch):
+            produced = Path(staging) / f"{alias}.a3m"
+            target = os.path.join(output_dir, f"{sid}.{emit_ext}")
+            raw = Path(output_dir) / ".raw" / f"{sid}.a3m"
+            try:
+                if not produced.is_file():
+                    raise ValueError(status if status and status != "SUCCESS" else
+                                     "no MSA produced" if status else "batch timeout")
+                with integrity.staged(raw) as tmp:
+                    shutil.copyfile(produced, tmp)
+                    integrity.validate(tmp, seq)
+                all_msa_rows.append(materialize(raw, target, sid, seq, mask_data.get(sid)))
+                produced.unlink()
+            except (ValueError, csv.Error) as exc:
+                failed = True
+                missing_rows.append(dict(id=sid, removed_by="MMseqs2", kind="failure", cause=str(exc)))
         try:
             os.rmdir(staging)
         except OSError:
             pass
+        if status is not None and not status.startswith("FAILED"):
+            incoming.unlink(missing_ok=True)
+        if status is None or status.startswith("FAILED"):
+            for sid, _ in pending[start + chunk:]:
+                missing_rows.append(dict(id=sid, removed_by="MMseqs2", kind="failure",
+                                         cause="not submitted after service failure"))
+            break
 
+    order = {sid: i for i, sid in enumerate(sequences_df["id"])}
+    all_msa_rows.sort(key=lambda row: order[row["id"]])
     # Create output MSA dataframe
     if all_msa_rows:
         msa_df = pd.DataFrame(all_msa_rows)
@@ -1088,13 +1129,15 @@ def main():
         os.makedirs(os.path.dirname(args.output_msa_csv), exist_ok=True)
 
         # Save MSA CSV
-        msa_df.to_csv(args.output_msa_csv, index=False)
+        with integrity.staged(args.output_msa_csv) as tmp:
+            msa_df.to_csv(tmp, index=False)
         log(f"Created MSA CSV with {len(msa_df)} entries: {args.output_msa_csv}")
     else:
         log("WARNING: No MSA entries generated")
         # Create empty file with correct columns
         empty_df = pd.DataFrame(columns=['id', 'sequence', 'file'])
-        empty_df.to_csv(args.output_msa_csv, index=False)
+        with integrity.staged(args.output_msa_csv) as tmp:
+            empty_df.to_csv(tmp, index=False)
         log(f"Created empty MSA CSV: {args.output_msa_csv}")
 
     # Write the missing table (always, even when empty, so downstream Load can
@@ -1102,15 +1145,14 @@ def main():
     if args.missing_csv:
         os.makedirs(os.path.dirname(args.missing_csv), exist_ok=True)
         cols = ['id', 'removed_by', 'kind', 'cause']
-        pd.DataFrame(missing_rows, columns=cols).to_csv(args.missing_csv, index=False)
+        with integrity.staged(args.missing_csv) as tmp:
+            pd.DataFrame(missing_rows, columns=cols).to_csv(tmp, index=False)
         log(f"Wrote missing table with {len(missing_rows)} entr(y/ies): {args.missing_csv}")
 
-    # Partial success is useful and exits 0; total failure must not. Writing an
-    # empty MSA CSV and exiting 0 let the completion check pass, and every
-    # downstream fold then ran single-sequence without anything saying so.
-    if not all_msa_rows and requested_any:
-        log("ERROR: no MSA was generated for any sequence")
+    if failed or (not all_msa_rows and requested_any):
+        log("ERROR: incomplete batch, valid outputs retained for recovery")
         sys.exit(1)
+
 
 if __name__ == "__main__":
     main()

@@ -37,6 +37,25 @@ async def _call(server, **arguments):
 
 
 @pytest.mark.anyio
+async def test_bundle_mismatch_does_not_execute(server, tmp_path):
+    path = tmp_path / "archive.tar"
+    path.write_bytes(b"not a bundle")
+    result = await server.call_tool("bp_verify_bundle", {"archive": str(path), "sha256": "0"*64})
+    assert json.loads(result.content[0].text)["verified"] is False
+
+
+@pytest.mark.anyio
+async def test_visualize_fetch_false_never_transfers_images(server, monkeypatch):
+    calls = []
+    monkeypatch.setattr(mcp_server.views, "render", lambda *a, **kw:
+                        {"ok": True, "page": "/tmp/page.html", "images": ["plots/test.png"]})
+    monkeypatch.setattr(mcp_server.remote.Ssh, "download", lambda *args: calls.append(args))
+    result = await server.call_tool("bp_visualize", {"job": "/jobs/test", "step": "001_Mock",
+                                                    "host": "example", "fetch": False})
+    assert "Rendered" in result.content[0].text and not calls
+
+
+@pytest.mark.anyio
 async def test_bp_tools_without_a_name_returns_the_catalog(server):
     text = await _call(server)
     assert "# BioPipelines tool index" in text
@@ -168,7 +187,8 @@ async def test_bp_project_rejects_an_unknown_action(server, tmp_path):
 @pytest.mark.anyio
 async def test_the_server_advertises_every_tool(server):
     names = {t.name for t in await server.list_tools()}
-    assert names == {"bp_tools", "bp_setup", "bp_runs", "bp_status", "bp_logs",
+    assert names == {"bp_context", "bp_handoff", "bp_plan", "bp_compare", "bp_review",
+                     "bp_verify_bundle", "bp_doctor", "bp_installations", "bp_diagnose", "bp_tools", "bp_setup", "bp_runs", "bp_status", "bp_logs",
                      "bp_lineage", "bp_table", "bp_submit", "bp_resubmit", "bp_cancel",
                      "bp_visualize", "bp_fetch", "bp_project", "bp_provenance",
                      "bp_reproduce", "bp_ancestry"}
@@ -296,6 +316,9 @@ async def test_the_tools_read_a_run_the_framework_actually_produced(server, prod
 
     assert "completed" in (await call("bp_status")).lower()
     assert "structures 2" in await call("bp_lineage")
+    report = json.loads(await call("bp_diagnose", step=step))
+    assert report["matched"] == 1
+    assert report["steps"][0]["streams"]["structures"]["mapped"] == 2
 
 
 @pytest.fixture

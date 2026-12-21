@@ -13,6 +13,8 @@ A3M format: FASTA-like with `>header\\nsequence\\n` pairs, query sequence first.
 """
 
 import argparse
+import csv
+import shutil
 import json
 import os
 import sys
@@ -20,8 +22,9 @@ import sys
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from biopipelines import id_patterns, msa_integrity as integrity
 from biopipelines.biopipelines_io import MISSING_COLUMNS, step_id_from_table_path  # noqa: E402
-from biopipelines.id_map_utils import prune_redundant_provenance_columns  # noqa: E402
+from biopipelines.id_map_utils import MsaLookup, prune_redundant_provenance_columns  # noqa: E402
 
 
 def parse_arguments():
@@ -90,7 +93,7 @@ def convert_csv_to_a3m(csv_file: str, output_a3m: str) -> str:
     Returns:
         Query sequence (first sequence in the MSA)
     """
-    df = pd.read_csv(csv_file)
+    df = pd.read_csv(csv_file, dtype=str, keep_default_na=False)
 
     if 'sequence' not in df.columns:
         raise ValueError(f"CSV file missing 'sequence' column: {csv_file}")
@@ -164,6 +167,18 @@ def convert_a3m_to_csv(a3m_file: str, output_csv: str) -> str:
     return sequences[0]
 
 
+def selected_rows(df, patterns):
+    """Match exact stream ids first, then unambiguous legacy aliases."""
+    if "id" not in df:
+        raise ValueError("Input MSA table missing id column")
+    ids, complete = id_patterns.try_expand_ids(patterns)
+    if not complete:
+        ids = id_patterns.select_ids(patterns, df["id"].tolist(), where="MSA")
+    if len(set(ids)) != len(ids):
+        raise ValueError("Duplicate selected MSA id")
+    return MsaLookup.select_rows(df.to_dict("records"), ids)
+
+
 def main():
     args = parse_arguments()
 
@@ -182,7 +197,7 @@ def main():
         print(f"Error: Input MSA table not found: {input_msa_table}")
         sys.exit(1)
 
-    df = pd.read_csv(input_msa_table)
+    df = pd.read_csv(input_msa_table, dtype=str, keep_default_na=False)
 
     if 'file' not in df.columns:
         print(f"Error: Input MSA table missing 'file' column")
@@ -193,7 +208,12 @@ def main():
     failures = []
     step_id = step_id_from_table_path(local_missing_csv)
 
-    for _, row in df.iterrows():
+    rows = (selected_rows(df, config["selected_ids"]) if "selected_ids" in config
+            else df.to_dict("records"))
+    print(f"Selected {len(rows)} of {len(df)} MSA rows")
+    version = integrity.digest(__file__)
+    reused = 0
+    for row in rows:
         msa_file = row['file']
         msa_file = '' if pd.isna(msa_file) else str(msa_file)
         out_id = str(row.get('id', '') or '')
@@ -208,12 +228,33 @@ def main():
 
         output_file = os.path.join(output_folder, f"{out_id}{ext}")
 
-        if convert == "a3m":
-            query_seq = convert_csv_to_a3m(msa_file, output_file)
-            print(f"Converted CSV -> A3M: {os.path.basename(msa_file)} -> {os.path.basename(output_file)}")
-        else:
-            query_seq = convert_a3m_to_csv(msa_file, output_file)
-            print(f"Converted A3M -> CSV: {os.path.basename(msa_file)} -> {os.path.basename(output_file)}")
+        if not out_id or any(c in out_id for c in ("/", chr(92))):
+            raise ValueError("Invalid MSA output id")
+        checkpoint = output_file + ".conversion.json"
+        try:
+            key = [version, integrity.fingerprint(msa_file), convert, row.get("sequence")]
+            previous = integrity.read_record(checkpoint)
+            if (previous.get("key") == key and previous.get("query") and os.path.isfile(output_file)
+                    and previous.get("output") == integrity.fingerprint(output_file)):
+                query_seq = previous["query"]
+                reused += 1
+            else:
+                query_seq = integrity.validate(msa_file, row.get("sequence"))
+                with integrity.staged(output_file, alignment=True) as tmp:
+                    if msa_file.endswith(ext):
+                        shutil.copyfile(msa_file, tmp)
+                        if convert == "csv" and os.path.isfile(a3m_meta_path(msa_file)):
+                            shutil.copyfile(a3m_meta_path(msa_file), a3m_meta_path(tmp))
+                    elif convert == "a3m":
+                        convert_csv_to_a3m(msa_file, tmp)
+                    else:
+                        convert_a3m_to_csv(msa_file, tmp)
+                    integrity.validate(tmp, query_seq)
+                integrity.record(checkpoint, {"key": key, "query": query_seq,
+                                              "output": integrity.fingerprint(output_file)})
+        except (ValueError, csv.Error) as exc:
+            failures.append(dict(id=out_id, removed_by=step_id, kind="failure", cause=str(exc)))
+            continue
 
         output_rows.append({
             'id': out_id,
@@ -224,10 +265,12 @@ def main():
 
     output_df = prune_redundant_provenance_columns(
         pd.DataFrame(output_rows, columns=['id', 'sequences.id', 'sequence', 'file']))
-    output_df.to_csv(output_msas_csv, index=False)
+    with integrity.staged(output_msas_csv) as tmp:
+        output_df.to_csv(tmp, index=False)
     os.makedirs(os.path.dirname(local_missing_csv), exist_ok=True)
-    pd.DataFrame(failures, columns=MISSING_COLUMNS).to_csv(local_missing_csv, index=False)
-    print(f"\nConverted {len(output_rows)} MSA files to {convert} format; {len(failures)} listed without a file")
+    with integrity.staged(local_missing_csv) as tmp:
+        pd.DataFrame(failures, columns=MISSING_COLUMNS).to_csv(tmp, index=False)
+    print(f"Selected {len(rows)}, converted {len(output_rows) - reused}, reused {reused}, failed {len(failures)}")
     print(f"Output table: {output_msas_csv}")
 
 

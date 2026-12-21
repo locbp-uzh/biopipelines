@@ -75,6 +75,15 @@ def parse_rmsf(rmsf_path, struct_id):
     return rows
 
 
+def _plot_name(name):
+    """Use stable output names for aggregate plots independently of chain labels."""
+    if re.fullmatch(r"E_RMSD_.+_total\.svg", name):
+        return "E_RMSD_total.svg"
+    if re.fullmatch(r"RMSD_frame_.+_replica_0\.svg", name):
+        return "RMSD_frame_replica_0.svg"
+    return name
+
+
 def postprocess(struct_id, work_root, structures_dir, images_dir, rmsf_dir, num_models):
     """Post-process CABSflex output for a single structure."""
     work_dir = os.path.join(work_root, struct_id)
@@ -95,10 +104,15 @@ def postprocess(struct_id, work_root, structures_dir, images_dir, rmsf_dir, num_
     # Copy SVG plots
     plots_dir = os.path.join(work_dir, "plots")
     if os.path.isdir(plots_dir):
-        for svg_file in os.listdir(plots_dir):
+        copied = set()
+        for svg_file in sorted(os.listdir(plots_dir)):
             if svg_file.endswith(".svg"):
                 src = os.path.join(plots_dir, svg_file)
-                dst = os.path.join(images_dir, f"{struct_id}_{svg_file}")
+                key = _plot_name(svg_file)
+                if key in copied:
+                    raise ValueError(f"Ambiguous CABSflex plot {key} for {struct_id}")
+                copied.add(key)
+                dst = os.path.join(images_dir, f"{struct_id}_{key}")
                 shutil.copy2(src, dst)
 
     # Parse per-structure RMSF

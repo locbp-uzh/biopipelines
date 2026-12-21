@@ -108,6 +108,15 @@ def test_index_versions_match_the_sources(tools):
     assert not drift, "docs/tool_index.md is stale:\n  " + "\n  ".join(drift)
 
 
+def test_skill_index_versions_match_the_sources(tools):
+    index = _read("skills/biopipelines/references/tool_index.md")
+    versions = dict(re.findall(r"^- \*\*([^*]+)\*\* v(\S+)", index, re.MULTILINE))
+    assert versions, "No versioned entries found in the agent tool index"
+    drift = {name: (tools[name][0], versions[name]) for name in tools.keys() & versions.keys()
+             if tools[name][0] != versions[name]}
+    assert not drift, f"Stale agent tool versions (source, index): {drift}"
+
+
 def test_index_count_matches_the_table(tools):
     index = _read("docs/tool_index.md")
     stated = int(re.search(r'\*\*Public-API count: (\d+)\*\*', index).group(1))

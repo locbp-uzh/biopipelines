@@ -79,6 +79,13 @@ class TestWhichFilesCanBeShown:
 
 
 class TestRender:
+    def test_image_selection_and_zero_cap_reach_cli(self):
+        ssh = FakeSsh(tree(), output='Wrote /a/r.html (2 kB)\nBP_IMAGES ["plots/chosen.png"]\n')
+        result = views.render(ssh, "/runs/job_001", "003_Boltz2", ids=["chosen"],
+                              max_items=0, streams=["plots"], tables=["scores"])
+        assert result["images"] == ["plots/chosen.png"]
+        assert "--max-items 0" in result["command"]
+        assert "--streams" in result["command"] and "--tables" in result["command"]
     def test_it_runs_on_the_login_node_with_no_scheduler(self):
         ssh = FakeSsh(tree(), output="wrote /runs/job_001/003_Boltz2/_extras/v.html\n")
         result = views.render(ssh, "/runs/job_001", "003_Boltz2")

@@ -10,6 +10,7 @@ The step is reconstructed from its exported ``ToolOutputs/<step>.json``, which a
 """
 
 import argparse
+import json
 import os
 import sys
 from typing import Any, Dict, List, Optional, Tuple
@@ -86,6 +87,13 @@ def load_step(tool_folder: str) -> Tuple[StandardizedOutput, Dict[str, Any], str
     output, manifest, problem = report._rebuild_output({"tool_outputs_json": manifest_path})
     if output is None:
         raise VisualizeError(f"could not rebuild {os.path.basename(tool_folder)}: {problem}")
+    import pandas as pd
+    for _, stream in output.streams.items():
+        if isinstance(stream, DataStream) and stream.map_table and os.path.isfile(stream.map_table):
+            try:
+                stream._map_data = pd.read_csv(stream.map_table, dtype={"id": str}, keep_default_na=False)
+            except (OSError, pd.errors.ParserError, pd.errors.EmptyDataError):
+                pass
     return output, manifest or {}, job_root
 
 
@@ -151,7 +159,7 @@ def ordered_ids(output: StandardizedOutput, table_name: str, column: str,
             f"table {table_name!r} has not been written yet ({path or 'no path'}); "
             f"the step may still be running"
         )
-    df = pd.read_csv(path)
+    df = pd.read_csv(path, dtype={"id": str}, keep_default_na=False)
     if column not in df.columns:
         raise VisualizeError(
             f"no column {column!r} in {table_name} ({path}). Columns: "
@@ -307,7 +315,7 @@ def apply_selection(output: StandardizedOutput,
             effective = [sid for sid in order if sid in wanted]
         else:
             effective = list(ids or []) or order
-        params["_selection"] = {"ids": effective, "max_items": max_items}
+        params["_selection"] = {"ids": effective, "max_items": max_items, "explicit": bool(ids)}
         data["rendering_parameters"] = params
 
     return StandardizedOutput(data), notes
@@ -362,14 +370,18 @@ def _notes_html(notes: List[str], esc) -> str:
 
 def build_page(output: StandardizedOutput, tool_folder: str, manifest: Dict[str, Any],
                extra_notes: Optional[List[str]] = None,
-               allow_external: bool = False) -> str:
+               allow_external: bool = False, panel="", structures=False, interactive=False) -> str:
     """The complete HTML for one step. Self-contained: no network, no sibling files."""
     report = _page_renderer()
     notes = list(extra_notes or [])
     config = report._resolve_renderers_config(
         (manifest.get("export_metadata") or {}).get("config_variant"), notes)
     libs = set()
-    body = report._render_stream_bodies(output, config, notes, allow_external, libs)
+    body = "" if interactive and panel else report._render_stream_bodies(output, config, notes, allow_external, libs)
+    if structures:
+        libs.add("3dmol")
+    if panel:
+        body = panel + body
     if not body:
         notes.append("no renderer produced output for this step")
 
@@ -378,7 +390,7 @@ def build_page(output: StandardizedOutput, tool_folder: str, manifest: Dict[str,
     return _SHELL.format(
         title=report._esc(f"{step} — {tool}"),
         heading=report._esc(step),
-        folder=report._esc(tool_folder),
+        folder=report._esc(os.path.basename(os.path.dirname(tool_folder))),
         css=report._CSS,
         fragment_css=_fragment_css(),
         body=body,
@@ -404,13 +416,46 @@ def write_view(tool_folder: str, out_path: Optional[str] = None,
 
     ``max_items`` defaults to 0, meaning no cap -- each renderer keeps its own sampling. The CLI passes ``DEFAULT_MAX_ITEMS`` instead, so ``bp-visualize <folder>`` embeds 10 while ``write_view(folder)`` leaves the default sampling alone. The opinion belongs to the command, not to the function.
     """
+    from . import review
     allow_external = selection.pop("allow_external", False)
-    output, manifest, _job_root = load_step(tool_folder)
-    if sort_spec:
-        selection["sort"] = parse_sort_key(sort_spec, output)
-    narrowed, notes = apply_selection(output, **selection)
+    previews = selection.pop("previews", [])
+    against = selection.pop("against", None)
+    mode = selection.pop("mode", "portable")
+    previous = selection.pop("review", None)
+    if mode not in ("portable", "interactive") or (selection.get("max_items") or 0) < 0:
+        raise VisualizeError("Invalid mode or item limit")
+    if previous and selection.get("ids"):
+        raise VisualizeError("Use either a review or explicit ids")
+    saved = review.ReviewSet.load(previous) if previous else None
+    if saved:
+        selection["max_items"] = 0
+    groups = []
+    filters = dict(selection, sort=sort_spec)
+    filters.pop("ids", None)  # The review records the effective IDs in display order.
+    notes = []
+    for i, folder in enumerate([tool_folder] + ([against] if against else [])):
+        output, info, root = load_step(folder)
+        source = review.source(folder, root, output, info)
+        options = dict(selection)
+        if saved:
+            options["ids"] = saved.ids_for(source["job"], source["step"], source["version"])
+        if sort_spec:
+            options["sort"] = parse_sort_key(sort_spec, output)
+        selected, messages = apply_selection(output, **options)
+        notes.extend(messages)
+        if not i:
+            narrowed, manifest = selected, info
+        groups.append(dict(source=source, rows=review.rows(selected, folder, previews if not i else [],
+                                                           mode == "interactive")))
+        if saved:
+            try:
+                review.check_ids(options["ids"], groups[-1]["rows"])
+            except ValueError as exc:
+                raise VisualizeError(str(exc)) from exc
+    panel = review.render(groups, mode, filters, saved.data if saved else None) if any(g["rows"] for g in groups) else ""
+    structures = any(a["format"] in ("pdb", "cif", "pqr") for g in groups for r in g["rows"] for a in r["assets"])
     html = build_page(narrowed, os.path.abspath(tool_folder), manifest, notes,
-                      allow_external=allow_external)
+                      allow_external, panel, structures, mode == "interactive")
     target = os.path.abspath(out_path or default_output_path(tool_folder))
     os.makedirs(os.path.dirname(target), exist_ok=True)
     with open(target, "w", encoding="utf-8") as f:
@@ -437,6 +482,10 @@ def _build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("folder", help="the tool's output folder, e.g. <job>/003_Boltz2")
+    parser.add_argument("--mode", choices=("portable", "interactive"), default="portable")
+    parser.add_argument("--against", help="Second step directory for side-by-side review")
+    parser.add_argument("--review", help="Replay a saved ReviewSet JSON")
+    parser.add_argument("--report-images", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("-o", "--output", default=None,
                         help="where to write the page (default: <folder>/_extras/<step>_view.html)")
     parser.add_argument("--max-items", type=int, default=DEFAULT_MAX_ITEMS, metavar="N",
@@ -462,9 +511,13 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    args = _build_parser().parse_args(argv)
+    raw = sys.argv[1:] if argv is None else argv
+    args = _build_parser().parse_args(raw)
+    if args.mode == "interactive" and not any(v.split("=")[0] == "--max-items" for v in raw):
+        args.max_items = 0
 
     try:
+        previews = []
         path = write_view(
             args.folder,
             args.output,
@@ -474,14 +527,17 @@ def main(argv: Optional[List[str]] = None) -> int:
             max_items=args.max_items,
             streams=args.streams,
             tables=args.tables,
+            mode=args.mode, against=args.against, review=args.review, previews=previews,
             allow_external=args.allow_external,
         )
-    except VisualizeError as e:
+    except (VisualizeError, ValueError, OSError) as e:
         print(f"bp-visualize: {e}", file=sys.stderr)
         return 1
 
     size_kb = os.path.getsize(path) // 1024
     print(f"Wrote {path} ({size_kb} kB)")
+    if args.report_images:
+        print("BP_IMAGES " + json.dumps(previews[:4]))
     if args.open_browser:
         import webbrowser
         webbrowser.open(f"file://{path.replace(os.sep, '/')}")

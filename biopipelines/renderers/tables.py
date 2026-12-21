@@ -118,10 +118,10 @@ def _project(df, output):
     selection = (getattr(output, "rendering_parameters", None) or {}).get("_selection") or {}
     ids = selection.get("ids")
     cap = selection.get("max_items")
-    if ids and "id" in df.columns:
+    if (ids or selection.get("explicit")) and "id" in df.columns:
         rank = {str(v): i for i, v in enumerate(ids)}
         keep = df[df["id"].astype(str).isin(rank)].copy()
-        if len(keep) > 0:
+        if len(keep) > 0 or selection.get("explicit"):
             keep["_bp_rank"] = keep["id"].astype(str).map(rank)
             df = keep.sort_values("_bp_rank", kind="stable").drop(columns="_bp_rank")
     if isinstance(cap, int) and cap > 0:
@@ -159,7 +159,7 @@ def render(table_info, output):
     # CSV content
     if t_meta.path and os.path.exists(t_meta.path):
         try:
-            table_df = _project(pd.read_csv(t_meta.path), output)
+            table_df = _project(pd.read_csv(t_meta.path, dtype={"id": str}, keep_default_na=False), output)
             if len(table_df) > 0:
                 parts.append(_render_dataframe(table_df, output_folder=output.output_folder))
         except Exception:

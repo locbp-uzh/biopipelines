@@ -63,11 +63,15 @@ def bullet_bodies(changelog: str) -> dict[str, str]:
     """{tool: text after the header} for the bullets of [unreleased] -> Tools."""
     block = unreleased(changelog)
     tools = block[block.index("### Tools"):] if "### Tools" in block else ""
-    return {m.group(1): m.group(2) for m in re.finditer(r"^- \*\*(\w+)\*\* (?:new|[\d.]+) → [\d.]+\. (.*)$", tools, re.MULTILINE)}
+    bodies = {}
+    for match in re.finditer(r"^- \*\*(\w+)\*\* (?:new|[\d.]+) → [\d.]+\. (.*)$", tools, re.MULTILINE):
+        bodies.setdefault(match.group(1), match.group(2))
+    return bodies
 
 
 def kept_summaries(changelog: str) -> dict[str, str]:
     """{tool: summary} of the rows already between the markers."""
+    changelog = unreleased(changelog)
     if START not in changelog:
         return {}
     table = changelog[changelog.index(START):changelog.index(END)]
@@ -89,7 +93,7 @@ def build_table(base_yaml: str, now_yaml: str, changelog: str, base_label: str, 
 
 def with_table(changelog: str, table: str) -> str:
     block = f"{START}\n{table}\n{END}"
-    if START in changelog:
+    if START in unreleased(changelog):
         return changelog[:changelog.index(START)] + block + changelog[changelog.index(END) + len(END):]
     heading = "## [unreleased]\n"
     at = changelog.index(heading) + len(heading)

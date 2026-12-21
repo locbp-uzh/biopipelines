@@ -13,6 +13,7 @@ import os
 import re
 import json
 import contextlib
+from copy import deepcopy
 from typing import Dict, List, Any, Optional, Union
 from datetime import datetime
 
@@ -124,7 +125,7 @@ class Load(BaseConfig):
 
     # Tool identification
     TOOL_NAME = "Load"
-    TOOL_VERSION = "1.9"
+    TOOL_VERSION = "1.10"
 
     @classmethod
     def _install_script(cls, folders, env_manager="mamba", force_reinstall=False, **kwargs):
@@ -176,7 +177,7 @@ echo "=== Load ready ==="
             self._validate_file_existence()
 
         # Process filter if provided
-        if self.filter_input:
+        if self.filter_input is not None:
             self._process_filter()
 
         # BaseConfig reads 'name', not 'job_name' — the old key was parked in .params
@@ -897,7 +898,7 @@ echo "=== Load ready ==="
                             break
 
                 if not main_table_path:
-                    first_ds = next(iter(tables.values()))
+                    first_ds = next((v for k, v in tables.items() if k != "missing"), None)
                     if isinstance(first_ds, dict) and 'path' in first_ds:
                         main_table_path = first_ds['path']
 
@@ -907,7 +908,7 @@ echo "=== Load ready ==="
         print(f"Load: Applying filter to table: {main_table_path}")
 
         try:
-            df = pd.read_csv(main_table_path)
+            df = pd.read_csv(main_table_path, dtype={"id": str}, keep_default_na=False)
             print(f"  - Loaded {len(df)} rows")
         except Exception as e:
             raise ValueError(f"Error loading table for filtering: {e}")
@@ -939,7 +940,7 @@ echo "=== Load ready ==="
                     raise ValueError(f"Filter CSV file not found: {filter_csv_path}")
 
                 try:
-                    filter_df = pd.read_csv(filter_csv_path)
+                    filter_df = pd.read_csv(filter_csv_path, dtype={"id": str}, keep_default_na=False)
                     if 'id' in filter_df.columns and 'id' in df.columns:
                         filtered_df = df[df['id'].isin(filter_df['id'])]
                         print(f"  - Filtered using precomputed results: {len(filter_df)} IDs")
@@ -957,7 +958,7 @@ echo "=== Load ready ==="
         if 'id' in filtered_df.columns:
             self.filtered_ids = set(filtered_df['id'].tolist())
         else:
-            self.filtered_ids = set(filtered_df.index.tolist())
+            raise ValueError("Load filter requires an id column")
 
         print(f"  - Filtered IDs: {sorted(list(self.filtered_ids)) if len(self.filtered_ids) <= 10 else f'{len(self.filtered_ids)} items'}")
 
@@ -966,56 +967,47 @@ echo "=== Load ready ==="
 
         print(f"Load: Filtering output structure to {len(self.filtered_ids)} items")
 
-        filtered_structure = output_structure.copy()
+        result = deepcopy(output_structure)
+        copies = {}
 
-        # Filter DataStream dicts
-        for stream_name, ds_dict in list(output_structure.items()):
-            if stream_name in ('tables', 'output_folder'):
+        def register(source, target):
+            if target in copies and copies[target] != source:
+                raise ValueError(f"Conflicting filter destinations at {target}")
+            copies[target] = source
+            return target
+
+        for name, table in result.get("tables", {}).items():
+            if isinstance(table, dict) and table.get("path"):
+                table["path"] = register(table["path"], self.table_path(name))
+                table.pop("count", None)
+
+        for name, stream in result.items():
+            if not self._is_datastream_dict(stream):
                 continue
-            if not isinstance(ds_dict, dict) or 'ids' not in ds_dict:
-                continue
-            ids = ds_dict.get('ids', [])
-            files = ds_dict.get('files', [])
+            source = stream.get("map_table")
+            if source:
+                stream["map_table"] = register(source, self.stream_map_path(name))
+            ids = stream["ids"]
+            files = stream.get("files", [])
+            if any(id_patterns.contains_pattern(i) for i in ids):
+                ids = id_patterns.select_ids(ids, sorted(self.filtered_ids), where=name) if self.filtered_ids else []
+            if isinstance(files, str):
+                if source and files == source:
+                    stream["files"] = stream["map_table"]
+            elif source and len(files) == 1 and files[0] == source:
+                stream["files"] = [stream["map_table"]]
+            elif len(files) == 1 and "<" in files[0]:
+                stream["files"] = files if any(i in self.filtered_ids for i in ids) else []
+            elif len(files) == len(ids):
+                stream["files"] = [f for i, f in zip(ids, files) if i in self.filtered_ids]
+            elif len(files) == 1 and files[0].endswith(".csv"):
+                stream["files"] = [register(files[0], self.stream_path(name, os.path.basename(files[0])))]
+            elif len(files) > 1:
+                raise ValueError(f"Cannot match files to ids for {name}")
+            stream["ids"] = [i for i in ids if i in self.filtered_ids]
 
-            filtered_ids = []
-            filtered_files = []
-
-            if len(files) == len(ids):
-                for item_id, file_path in zip(ids, files):
-                    if item_id in self.filtered_ids:
-                        filtered_ids.append(item_id)
-                        filtered_files.append(file_path)
-            elif len(files) <= 1:
-                # Single file or no files — just filter IDs
-                filtered_ids = [i for i in ids if i in self.filtered_ids]
-                # For single CSV files, update path to Load's output folder
-                filtered_files = []
-                for file_path in files:
-                    if isinstance(file_path, str) and file_path.endswith('.csv'):
-                        filtered_files.append(os.path.join(self.output_folder, os.path.basename(file_path)))
-                    else:
-                        filtered_files.append(file_path)
-
-            filtered_structure[stream_name] = dict(ds_dict)
-            filtered_structure[stream_name]['ids'] = filtered_ids
-            filtered_structure[stream_name]['files'] = filtered_files
-            print(f"  - Filtered {stream_name}: {len(filtered_ids)}/{len(ids)}")
-
-        # Update tables paths to point to Load's own tables/ folder and
-        # refresh counts. The source CSV stays in the upstream tool's
-        # folder; Load just retargets the metadata so downstream consumers
-        # read from a clean, locally-owned file after filtering.
-        if 'tables' in filtered_structure:
-            for ds_name, ds_info in filtered_structure['tables'].items():
-                if isinstance(ds_info, dict):
-                    if 'path' in ds_info:
-                        original_path = ds_info['path']
-                        if isinstance(original_path, str) and original_path.endswith('.csv'):
-                            ds_info['path'] = self.table_path(ds_name)
-                    if 'count' in ds_info and isinstance(ds_info['count'], int):
-                        ds_info['count'] = len(self.filtered_ids)
-
-        return filtered_structure
+        self._filter_copies = [{"source": src, "destination": dst} for dst, src in copies.items()]
+        return result
 
     def _exclude_missing_ids(self, output_structure: Dict[str, Any]) -> set:
         """
@@ -1123,7 +1115,7 @@ echo "=== Load ready ==="
                 continue
             ids = ds_dict.get('ids', [])
             files = ds_dict.get('files', [])
-            if not files:
+            if not files or isinstance(files, str):
                 # A [...] id has no expansion to compare against the excused ids.
                 try:
                     expanded, complete = id_patterns.try_expand_ids(ids)
@@ -1265,10 +1257,11 @@ if [ ! -f "{file_path}" ]; then
 fi"""
 
         # Add filtering section if filter was applied
-        if self.filter_input and self.filtered_ids:
+        if self.filtered_ids is not None:
+            self.get_output_files()
             filter_config = {
-                "filtered_ids": list(self.filtered_ids),
-                "output_structure": self.loaded_result['output_structure'],
+                "filtered_ids": sorted(self.filtered_ids),
+                "copies": self._filter_copies,
                 "output_folder": self.output_folder
             }
 
@@ -1280,7 +1273,6 @@ fi"""
 
 # Apply filter and create filtered tables
 echo "Creating filtered copies of tables..."
-echo "Filter: {self.filter_input if isinstance(self.filter_input, str) else 'ToolOutput filter'}"
 echo "Filtered IDs: {len(self.filtered_ids)} items"
 echo "Output folder: {self.output_folder}"
 

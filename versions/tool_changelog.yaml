@@ -253,8 +253,12 @@ BioEmu:
   files:
   - biopipelines/bioemu.py
   - pipe_scripts/pipe_bioemu.py
-  current: "2.0"
+  current: "2.1"
   history:
+  - version: '2.1'
+    date: '2026-12-20'
+    note: >-
+      Exported frames and trajectory topology use one-based numbering for contiguous zero-based sequences. The runner links a fresh ColabFold cache to verified shared parameters when available.
   - version: '2.0'
     date: '2026-09-02'
     note: >-
@@ -539,8 +543,12 @@ CABSflex:
   files:
   - biopipelines/cabsflex.py
   - pipe_scripts/pipe_cabsflex.py
-  current: "2.1"
+  current: "2.2"
   history:
+  - version: '2.2'
+    date: '2026-12-20'
+    note: >-
+      Aggregate RMSD plot names no longer depend on chain labels. The runner uses a step-local dssp alias when only mkdssp is installed. Regenerate old jobs to update the declared image paths.
   - version: '2.1'
     date: '2026-09-04'
     note: >-
@@ -1382,8 +1390,13 @@ LigandMPNN:
 Load:
   files:
   - biopipelines/load.py
-  current: "1.9"
+  - pipe_scripts/pipe_load_output_filter.py
+  current: "1.10"
   history:
+  - version: '1.10'
+    date: '2026-12-19'
+    note: >-
+      Filtered tables and stream maps read explicit upstream paths and replace each file atomically. Shared file paths remain strings, and shared maps point to the filtered copy. Empty selections retain headers. Missing sources and CSVs without an id column fail explicitly. Regenerate previously saved filtered Load scripts before running them with this helper.
   - version: '1.9'
     date: '2026-12-04'
     note: >-
@@ -1426,8 +1439,12 @@ MMseqs2:
   - biopipelines/mmseqs2.py
   - pipe_scripts/pipe_mmseqs2_sequences.py
   - pipe_scripts/mmseqs2_client.sh
-  current: "1.12"
+  current: "1.13"
   history:
+  - version: '1.13'
+    date: '2026-12-19'
+    note: >-
+      Validate query and aligned width before reuse. Preserve raw files for local conversion and recover staged results. Honor the timeout per batch and return a failure for incomplete batches while retaining valid files.
   - version: '1.12'
     date: '2026-10-31'
     note: >-
@@ -1489,8 +1506,13 @@ MMseqs2Server:
   files:
   - biopipelines/mmseqs2.py
   - pipe_scripts/mmseqs2_server_gpu.sh
-  current: "1.11"
+  - pipe_scripts/mmseqs2_server_cpu.sh
+  current: "1.12"
   history:
+  - version: '1.12'
+    date: '2026-12-19'
+    note: >-
+      Report partial CPU batches separately and publish per-job heartbeats. Check index sizes against available memory before pinning and capture phase diagnostics.
   - version: '1.11'
     date: '2026-10-31'
     note: >-
@@ -1541,8 +1563,12 @@ Mock:
   files:
   - biopipelines/mock.py
   - pipe_scripts/pipe_mock.py
-  current: "1.6"
+  current: "1.7"
   history:
+  - version: '1.7'
+    date: '2026-12-20'
+    note: >-
+      Expand deterministic parent ID patterns at runtime and validate the number of explicit values against the expanded count.
   - version: '1.6'
     date: '2026-10-30'
     note: >-
@@ -1572,8 +1598,12 @@ MSA:
   files:
   - biopipelines/msa.py
   - pipe_scripts/pipe_msa.py
-  current: "1.7"
+  current: "1.8"
   history:
+  - version: '1.8'
+    date: '2026-12-19'
+    note: >-
+      Conversion follows the active stream even when its map has more rows. Ambiguous matches fail before conversion. Selected ids without files appear in the missing report.
   - version: '1.7'
     date: '2026-11-06'
     note: >-
@@ -2024,8 +2054,12 @@ Plot:
   files:
   - biopipelines/plot.py
   - pipe_scripts/pipe_plot.py
-  current: "1.0"
-  history: []
+  current: "1.1"
+  history:
+  - version: '1.1'
+    date: '2026-12-20'
+    note: >-
+      Line plots accept numeric and categorical axes on pandas 3. Numeric strings sort by value.
 
 PocketGen:
   files:

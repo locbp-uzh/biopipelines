@@ -10,6 +10,7 @@ compact .xtc + topology. Writes the structures + trajectories maps and a
 per-sequence summary."""
 
 import argparse
+from pathlib import Path
 import os
 import shutil
 import sys
@@ -26,10 +27,38 @@ import pandas as pd
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from biopipelines.biopipelines_io import load_datastream, iterate_values, step_id_from_table_path  # noqa: E402
 
-import MDAnalysis as mda  # noqa: E402
-
-
 SUM_COLS = ["id", "sequence.id", "n_samples", "n_residues"]
+
+
+def _reuse_params(shared, home):
+    """Connect a fresh user cache to a complete shared cache without replacing user data."""
+    if not shared:
+        return
+    src = Path(shared).resolve()
+    dst = Path(home) / ".cache" / "colabfold" / "params"
+    if dst.exists() or dst.is_symlink():
+        return
+    if not (src / "download_finished.txt").is_file():
+        return
+    weights = src / "params_model_3.npz"
+    if not weights.is_file() or not weights.stat().st_size:
+        raise RuntimeError(f"Incomplete BioEmu cache at {src}")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        dst.symlink_to(src, target_is_directory=True)
+    except FileExistsError:
+        if not (dst / "download_finished.txt").is_file():
+            raise
+    print(f"BioEmu: using shared parameters from {dst.resolve()}")
+
+
+def _normalize_resids(residues):
+    """Only convert a complete zero-based sequence. Preserve gaps and custom numbering."""
+    if len(residues) and list(residues.resids) == list(range(len(residues))):
+        residues.resids = residues.resids + 1
+        residues.resnums = residues.resids
+        return True
+    return False
 
 
 def run_sample(sequence, num_samples, batch_size, out_dir, filter_samples, msa_host_url):
@@ -38,6 +67,7 @@ def run_sample(sequence, num_samples, batch_size, out_dir, filter_samples, msa_h
     The accepted keyword set varies across bioemu releases (e.g. some
     versions take batch_size / msa_host_url, others don't), so pass only
     the kwargs the installed main() actually declares."""
+    _reuse_params(os.environ.get("BP_BIOEMU_PARAMS"), Path.home())
     import inspect
     from bioemu.sample import main as sample_main
 
@@ -75,10 +105,17 @@ def run_sidechain_relax(topology, xtc, out_dir):
     raise RuntimeError(f"sidechain_relax produced no reconstructed output in {out_dir}")
 
 
-def split_trajectory(topology, xtc, seq_id, structures_dir):
+def split_trajectory(topology, xtc, seq_id, structures_dir, dst_top=None):
     """Write one PDB per frame as <seq_id>_<n>.pdb. Returns list of (model_id, path)."""
     os.makedirs(structures_dir, exist_ok=True)
+    import MDAnalysis as mda
     u = mda.Universe(topology, xtc)
+    normalized = _normalize_resids(u.residues)
+    if dst_top:
+        if normalized:
+            u.atoms.write(dst_top)
+        else:
+            shutil.copyfile(topology, dst_top)
     out = []
     for i, _ts in enumerate(u.trajectory, start=1):
         model_id = f"{seq_id}_{i}"
@@ -89,6 +126,7 @@ def split_trajectory(topology, xtc, seq_id, structures_dir):
 
 
 def main():
+    import MDAnalysis as mda
     p = argparse.ArgumentParser()
     p.add_argument("--sequences-json", required=True)
     p.add_argument("--num-samples", type=int, default=10)
@@ -129,14 +167,13 @@ def main():
             if args.reconstruct_sidechains:
                 topology, xtc = run_sidechain_relax(topology, xtc, work)
 
-            models = split_trajectory(topology, xtc, seq_id, args.structures_dir)
+            dst_top = os.path.join(args.trajectories_dir, f"{seq_id}_topology.pdb")
+            models = split_trajectory(topology, xtc, seq_id, args.structures_dir, dst_top)
             for model_id, out_pdb in models:
                 struct_rows.append({"id": model_id, "file": out_pdb, "sequence.id": seq_id})
 
             dst_xtc = os.path.join(args.trajectories_dir, f"{seq_id}.xtc")
-            dst_top = os.path.join(args.trajectories_dir, f"{seq_id}_topology.pdb")
             shutil.copyfile(xtc, dst_xtc)
-            shutil.copyfile(topology, dst_top)
             traj_rows.append({"id": seq_id, "file": dst_xtc, "topology": dst_top})
 
             n_res = len(mda.Universe(topology).residues)

@@ -15,161 +15,6 @@
 #     ./run <pipeline_script>
 #
 
-# Get the directory where run script is located (biopipelines root)
-SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
-# Warn (once/day) if the checkout is behind the public GitHub repo. Never fatal.
-[ -x "$SCRIPT_DIR/check-updates" ] && "$SCRIPT_DIR/check-updates" || true
-CONFIG_VARIANT="${BIOPIPELINES_CONFIG_VARIANT:-local}"
-# Export it so the launched python autodetects the SAME variant we parse here.
-export BIOPIPELINES_CONFIG_VARIANT="$CONFIG_VARIANT"
-CONFIG_FILE="$SCRIPT_DIR/config.${CONFIG_VARIANT}.yaml"
-if [ ! -f "$CONFIG_FILE" ]; then
-    echo "ERROR: config file not found: $CONFIG_FILE"
-    echo "Set BIOPIPELINES_CONFIG_VARIANT=<variant> if you use a non-default config name."
-    exit 1
-fi
-
-_PYTHON3=$(command -v python3 2>/dev/null || true)
-_AWK=$(command -v awk 2>/dev/null || true)
-if [ -n "$_PYTHON3" ] && "$_PYTHON3" -c 'import yaml' >/dev/null 2>&1; then
-    _YAML_BACKEND=python
-elif [ -n "$_AWK" ]; then
-    _YAML_BACKEND=awk
-else
-    echo "ERROR: cannot parse $CONFIG_FILE — need either python3 with PyYAML or awk on PATH."
-    exit 1
-fi
-
-_yaml_name_in() {
-    local parent="$1"
-    if [ "$_YAML_BACKEND" = "python" ]; then
-        "$_PYTHON3" -c "
-import sys, yaml
-with open('$CONFIG_FILE') as f:
-    d = yaml.safe_load(f) or {}
-v = (((d.get('machine') or {}).get('$parent') or {}).get('name'))
-if v is not None:
-    print(v)
-"
-        return
-    fi
-    "$_AWK" -v parent="$parent" '
-        /^machine:/ { in_machine = 1; next }
-        in_machine && $0 ~ "^[[:space:]]+" parent ":" { in_parent = 1; next }
-        in_parent && /^[[:space:]]+name:/ {
-            sub(/^[[:space:]]+name:[[:space:]]*/, "")
-            gsub(/["'\'']/, "")
-            sub(/[[:space:]]*$/, "")
-            print
-            exit
-        }
-        in_parent && /^[[:space:]]{0,2}[^ ]/ { exit }
-    ' "$CONFIG_FILE"
-}
-
-_yaml_list_in() {
-    local parent="$1"
-    local key="$2"
-    if [ "$_YAML_BACKEND" = "python" ]; then
-        "$_PYTHON3" -c "
-import sys, yaml
-with open('$CONFIG_FILE') as f:
-    d = yaml.safe_load(f) or {}
-xs = (((d.get('machine') or {}).get('$parent') or {}).get('$key')) or []
-for x in xs:
-    print(x)
-"
-        return
-    fi
-    "$_AWK" -v parent="$parent" -v key="$key" '
-        function indent_of(s,    i) {
-            for (i = 1; i <= length(s); i++) {
-                if (substr(s, i, 1) != " ") return i - 1
-            }
-            return length(s)
-        }
-        function flush(   s) {
-            if (have == 0) return
-            s = buf
-            if (substr(s, 1, 1) == "\"" && substr(s, length(s), 1) == "\"") {
-                s = substr(s, 2, length(s) - 2)
-            } else if (substr(s, 1, 1) == "'\''" && substr(s, length(s), 1) == "'\''") {
-                s = substr(s, 2, length(s) - 2)
-            }
-            print s
-            buf = ""
-            have = 0
-        }
-        /^machine:/ { in_machine = 1; next }
-        in_machine && $0 ~ "^[[:space:]]+" parent ":" { in_parent = 1; next }
-        in_parent && $0 ~ "^[[:space:]]+" key ":" {
-            in_list = 1
-            list_indent = -1
-            next
-        }
-        in_list && /^[[:space:]]*$/ { next }
-        in_list && /^[[:space:]]*#/ { next }
-        in_list && /^[[:space:]]+- / {
-            this_indent = indent_of($0)
-            if (list_indent < 0) list_indent = this_indent
-            if (this_indent < list_indent) { flush(); exit }
-            flush()
-            sub(/^[[:space:]]*-[[:space:]]*/, "")
-            buf = $0
-            have = 1
-            next
-        }
-        in_list {
-            this_indent = indent_of($0)
-            if (have && list_indent >= 0 && this_indent > list_indent) {
-                sub(/^[[:space:]]+/, "")
-                sub(/[[:space:]]+$/, "")
-                buf = buf " " $0
-                next
-            }
-            flush()
-            exit
-        }
-        END { flush() }
-    ' "$CONFIG_FILE"
-}
-
-ENV_MANAGER=$(_yaml_name_in env_manager)
-SCHEDULER_INIT=$(_yaml_list_in scheduler init)
-ENV_MANAGER_INIT=$(_yaml_list_in env_manager init)
-
-if [ -z "$ENV_MANAGER" ]; then
-    echo "ERROR: machine.env_manager.name not found in $CONFIG_FILE"
-    exit 1
-fi
-
-if [ -n "$SCHEDULER_INIT" ]; then
-    while IFS= read -r line; do
-        [ -z "$line" ] && continue
-        eval "$line"
-    done <<< "$SCHEDULER_INIT"
-fi
-
-if [ -n "$ENV_MANAGER_INIT" ]; then
-    while IFS= read -r line; do
-        [ -z "$line" ] && continue
-        eval "$line"
-    done <<< "$ENV_MANAGER_INIT"
-fi
-
-set -e
-
-if [ "$ENV_MANAGER" = "pip" ]; then
-    echo "Using pip env_manager — assuming biopipelines is importable in the current python."
-elif $ENV_MANAGER env list | grep -qw "biopipelines"; then
-    echo "Activating biopipelines environment..."
-    $ENV_MANAGER activate biopipelines
-else
-    echo "ERROR: biopipelines environment not found."
-    echo "Install it first: $ENV_MANAGER env create -f environments/biopipelines.yaml"
-    exit 1
-fi
-
 usage() {
     echo "Usage: $0 <pipeline_script>"
     echo ""
@@ -184,6 +29,20 @@ if [ "$#" -eq 0 ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
     usage
     exit 0
 fi
+
+# Get the directory where run script is located (biopipelines root)
+SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
+CONFIG_DIR="${BIOPIPELINES_CONFIG_DIR:-$SCRIPT_DIR}"
+case "$CONFIG_DIR" in
+    /*|[A-Za-z]:[\\/]*) ;;
+    *) echo "BIOPIPELINES_CONFIG_DIR must be absolute" >&2; exit 1 ;;
+esac
+# Warn (once/day) if the checkout is behind the public GitHub repo. Never fatal.
+[ -x "$SCRIPT_DIR/check-updates" ] && "$SCRIPT_DIR/check-updates" || true
+CONFIG_VARIANT="${BIOPIPELINES_CONFIG_VARIANT:-local}"
+# Export it so the launched python autodetects the SAME variant we parse here.
+export BIOPIPELINES_CONFIG_VARIANT="$CONFIG_VARIANT"
+source "$SCRIPT_DIR/pipe_scripts/launcher.sh" run || exit 1
 
 pipeline_script="$1"
 if [ ! -f "$pipeline_script" ]; then

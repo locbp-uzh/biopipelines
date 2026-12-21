@@ -49,7 +49,10 @@ def steps(job_dir, fs=None):
             match = _MARKER.match(name)
             if match:
                 index, tool, marker = match.groups()
-                found[(index, tool)] = {"status": MARKERS[marker]}
+                key = (index, tool)
+                found.setdefault(key, {"markers": []})["markers"].append(marker)
+                found[key]["status"] = next(MARKERS[m] for m in ("FAILED", "WARNING", "COMPLETED")
+                                            if m in found[key]["markers"])
 
     # A `Suffix` lands on the output folder and the log but not on the marker: the marker is
     # `001_PDB_COMPLETED` while the folder is `001_PDB_stitched_001/`. Matching them by prefix
@@ -67,6 +70,7 @@ def steps(job_dir, fs=None):
         step = f"{index}_{tool}"
         folder = data.get("folder", step)
         out.append({"index": index, "tool": tool, "step": step, "status": data["status"],
+                    **({"conflicting_markers": sorted(data["markers"])} if len(data.get("markers", [])) > 1 else {}),
                     "has_log": f"{folder}.log" in log_names or f"{step}.log" in log_names,
                     "folder": folder})
     return out

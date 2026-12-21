@@ -408,8 +408,13 @@ def assert_valid_script():
             )
 
         # The step scripts the body invokes must have been written to disk.
-        for path in re.findall(r"(\S*[/\\]\d{3}_[A-Za-z0-9_]+\.sh)", body):
-            assert os.path.isfile(path), f"invoked step script does not exist: {path}"
+        import shlex
+        for line in body.splitlines():
+            if not _STEP_PATH_RE.search(line):
+                continue
+            for path in shlex.split(line):
+                if _STEP_PATH_RE.search(path) and path.endswith(".sh"):
+                    assert os.path.isfile(path), f"invoked step script does not exist: {path}"
 
         for marker in markers:
             if marker in declared:

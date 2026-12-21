@@ -606,6 +606,7 @@ class BaseConfig(ABC):
             extra = [d for d in deps if isinstance(d, str)
                      and re.split(r"[=<>\s]", d, maxsplit=1)[0] not in ("python", "pip")]
             cm = ConfigManager()
+            use_uv = cm.get_venv_installer() == "uv"
             conda_for_venv = cm.get_conda_for_venv()
             if extra and not conda_for_venv:
                 raise ValueError(
@@ -637,7 +638,8 @@ class BaseConfig(ABC):
                     f'{" ".join(chr(34) + d + chr(34) for d in extra)}\n'
                     f'fi\n'
                     f'if [ ! -d "{venv_path}" ]; then\n'
-                    f'    "{prefix}/bin/python" -m venv --system-site-packages "{venv_path}"\n'
+                    + (f'    uv venv --seed --python "{prefix}/bin/python" --system-site-packages "{venv_path}"\n'
+                       if use_uv else f'    "{prefix}/bin/python" -m venv --system-site-packages "{venv_path}"\n') +
                     f'fi\n'
                     f'source "{venv_path}/bin/activate"\n'
                 )
@@ -645,10 +647,14 @@ class BaseConfig(ABC):
                 env_block = (
                     cpath +
                     f'if [ ! -d "{venv_path}" ]; then\n'
-                    f'    python -m venv --system-site-packages "{venv_path}"\n'
+                    + (f'    uv venv --seed --python "$(command -v python)" "{venv_path}"\n'
+                       if use_uv else f'    python -m venv --system-site-packages "{venv_path}"\n') +
                     f'fi\n'
                     f'source "{venv_path}/bin/activate"\n'
                 )
+            if use_uv:
+                env_block = ('command -v uv >/dev/null || { echo "uv is required" >&2; exit 1; }\n'
+                             + env_block + f'test -x "{venv_path}/bin/python" || exit 1\n')
         else:
             named = BaseConfig._env_create_name_flag(env_name, env_manager)
             # An env may be built by an upstream installer or by hand rather than from a spec, and `env create -f` on an absent file only fails.
@@ -688,6 +694,8 @@ class BaseConfig(ABC):
 
         # venv's env_block already activated the env; the conda family has not.
         pip = "pip" if env_manager == "venv" else f'{env_manager} run -n {env_name} pip'
+        if env_manager == "venv" and use_uv:
+            pip = f'UV_PYTHON="{venv_path}/bin/python" uv pip'
 
         def _pip_line(path: str) -> str:
             # Honor leading `# bp:*` markers. `# bp:no-build-isolation` opts
@@ -885,6 +893,16 @@ class BaseConfig(ABC):
 
         # Environment(s) from config.yaml
         self._load_environments()
+        self.installation = None
+        profile = kwargs.pop("installation", None)
+        if profile is not None:
+            from .installations import select
+            self.installation = select(ConfigManager(), self.TOOL_NAME, profile, self.environments)
+            self.environments = self.installation["environments"]
+            for flag in self.installation.get("flags", []):
+                if kwargs.get(flag, True) is not True or flag.replace("-", "_") in kwargs:
+                    raise ValueError(f"Argument conflicts with installation flag --{flag}")
+                kwargs[flag] = True
         self.resources = kwargs.get('resources', {})
         
         # Pipeline integration
@@ -947,6 +965,14 @@ class BaseConfig(ABC):
             return ""
         return (f'echo "Forwarding unrecognized argument(s) to {self.TOOL_NAME}: '
                 f'{" ".join(tokens)}"\n')
+
+    def _installation_folders(self, folders):
+        if not getattr(self, "installation", None):
+            return folders
+        from .installations import resolve
+        bound, self.installation = resolve(self.installation, folders)
+        self.environments = self.installation["environments"]
+        return bound
 
     def _load_environments(self):
         """
@@ -1073,6 +1099,17 @@ class BaseConfig(ABC):
             resolve_sh = os.path.join(pipe_scripts, "resolve_stream_item.sh")
             resolve_source = f'source "{resolve_sh}"\n'
 
+        if getattr(self, "installation", None):
+            from .installations import activation
+            if name is None:
+                resolve_source += activation(self.installation)
+            elif self.installation.get("bin_dir"):
+                resolve_source += 'if [ -n "${BP_INITIAL_PATH:-}" ]; then export PATH="$BP_INITIAL_PATH"; unset BP_INITIAL_PATH; fi\n'
+                if self.installation.get("portable_venv"):
+                    resolve_source += ('if [ -n "${BP_ACTIVE_VENV:-}" ]; then\n'
+                                       '  export PYTHONPATH="$BP_SAVED_PYTHONPATH"\n'
+                                       '  unset VIRTUAL_ENV BP_SAVED_PYTHONPATH BP_ACTIVE_VENV\nfi\n')
+
         # pip mode: no environment activation needed
         if config_manager.get_env_manager() == "pip":
             return f"# pip mode: no environment activation needed\n{resolve_source}\n"
@@ -1123,6 +1160,8 @@ class BaseConfig(ABC):
 
         shell_hook = config_manager.get_shell_hook_command()
         activate_cmd = config_manager.get_activate_command(env_name)
+        if getattr(self, "installation", None) and name is None:
+            activate_cmd += " || exit 1"
 
         # venv sets VIRTUAL_ENV, not the CONDA_* pair.
         if config_manager.get_env_manager() == "venv":

@@ -13,100 +13,55 @@ import os
 import sys
 import argparse
 import json
-import pandas as pd
-from typing import Dict, List, Any, Set
+import csv
+import tempfile
 
 
-def filter_csv_file(input_path: str, output_path: str, filtered_ids: Set[str]) -> int:
-    """
-    Filter a CSV file by IDs and save to output path.
-
-    Args:
-        input_path: Original CSV file path
-        output_path: Filtered CSV file path
-        filtered_ids: Set of IDs to keep
-
-    Returns:
-        Number of rows in filtered CSV
-    """
-    try:
-        df = pd.read_csv(input_path)
-
-        if 'id' in df.columns:
-            filtered_df = df[df['id'].isin(filtered_ids)]
-        else:
-            # No 'id' column, copy entire file
-            print(f"  Warning: No 'id' column in {os.path.basename(input_path)}, copying as-is")
-            filtered_df = df
-
-        # Ensure output directory exists
-        os.makedirs(os.path.dirname(output_path), exist_ok=True)
-
-        # Save filtered CSV
-        filtered_df.to_csv(output_path, index=False)
-
-        print(f"  ✓ {os.path.basename(output_path)}: {len(filtered_df)}/{len(df)} rows")
-        return len(filtered_df)
-
-    except Exception as e:
-        print(f"  Error filtering {input_path}: {e}", file=sys.stderr)
-        raise
+def filter_csv_file(input_path, output_path, filtered_ids):
+    folder = os.path.dirname(output_path) or "."
+    os.makedirs(folder, exist_ok=True)
+    count = 0
+    with open(input_path, encoding="utf-8-sig", newline="") as src:
+        reader = csv.reader(src, strict=True)
+        header = next(reader, [])
+        if "id" not in header:
+            raise ValueError(f"Missing id column in {input_path}")
+        index = header.index("id")
+        temp = tempfile.NamedTemporaryFile(dir=folder, mode="w", encoding="utf8", newline="", delete=False)
+        try:
+            with temp:
+                writer = csv.writer(temp)
+                writer.writerow(header)
+                for row in reader:
+                    if not row:
+                        continue
+                    if len(row) != len(header):
+                        raise ValueError(f"Invalid row {reader.line_num} in {input_path}")
+                    if row[index] in filtered_ids:
+                        writer.writerow(row)
+                        count += 1
+            os.replace(temp.name, output_path)
+        finally:
+            if os.path.exists(temp.name):
+                os.unlink(temp.name)
+    print(f"{output_path}: {count} rows")
+    return count
 
 
-def filter_tables(config_data: Dict[str, Any]) -> int:
-    """
-    Filter all CSV tables based on configuration.
-
-    Args:
-        config_data: Configuration dictionary with filtered_ids and output_structure
-
-    Returns:
-        0 if successful, 1 if failed
-    """
-    filtered_ids = set(config_data['filtered_ids'])
-    output_structure = config_data['output_structure']
-    output_folder = config_data['output_folder']
-    tables_folder = os.path.join(output_folder, "tables")
-
-    print(f"Filtering tables with {len(filtered_ids)} IDs")
-    print(f"Output folder: {output_folder}")
-
-    os.makedirs(output_folder, exist_ok=True)
-
-    # Filter tables
-    if 'tables' in output_structure:
-        tables = output_structure['tables']
-        if isinstance(tables, dict):
-            print("\nFiltering tables:")
-            for ds_name, ds_info in tables.items():
-                # Get original path
-                original_path = None
-                if isinstance(ds_info, dict) and 'path' in ds_info:
-                    original_path = ds_info['path']
-                elif isinstance(ds_info, str):
-                    original_path = ds_info
-
-                if not original_path or not os.path.exists(original_path):
-                    print(f"  Warning: Skipping '{ds_name}' - file not found: {original_path}")
-                    continue
-
-                # Filter and save
-                filtered_path = os.path.join(tables_folder, f"{ds_name}.csv")
-                filter_csv_file(original_path, filtered_path, filtered_ids)
-
-    # Filter special CSV lists (compounds, sequences, msas) into their stream folders
-    for list_name in ['compounds', 'sequences', 'msas']:
-        if list_name in output_structure:
-            file_list = output_structure[list_name]
-            if isinstance(file_list, list):
-                stream_folder = os.path.join(output_folder, list_name)
-                print(f"\nFiltering {list_name}:")
-                for file_path in file_list:
-                    if isinstance(file_path, str) and file_path.endswith('.csv') and os.path.exists(file_path):
-                        filtered_path = os.path.join(stream_folder, os.path.basename(file_path))
-                        filter_csv_file(file_path, filtered_path, filtered_ids)
-
-    print("\nFiltering complete!")
+def filter_tables(config_data):
+    ids = set(config_data["filtered_ids"])
+    if "copies" not in config_data:
+        raise ValueError("Regenerate this Load step to record the original filter paths")
+    copies = config_data["copies"]
+    sources = {os.path.realpath(item["source"]) for item in copies}
+    for source in sources:
+        if not os.path.isfile(source):
+            raise FileNotFoundError(source)
+    for item in copies:
+        if os.path.realpath(item["destination"]) in sources:
+            raise ValueError("Refusing to overwrite a filter source")
+    for item in copies:
+        filter_csv_file(item["source"], item["destination"], ids)
     return 0
 
 

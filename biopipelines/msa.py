@@ -11,7 +11,7 @@ format and vice versa, enabling MSA recycling between prediction tools.
 
 import os
 import json
-from typing import Dict, List, Any
+from typing import Dict, List, Any, Union
 
 try:
     from .base_config import BaseConfig, StandardizedOutput, TableInfo
@@ -49,7 +49,7 @@ class MSA(BaseConfig):
     """
 
     TOOL_NAME = "MSA"
-    TOOL_VERSION = "1.7"
+    TOOL_VERSION = "1.8"
 
     @classmethod
     def _install_script(cls, folders, env_manager="mamba", force_reinstall=False, **kwargs):
@@ -69,7 +69,7 @@ echo "=== MSA ready ==="
     local_missing_csv = Path(lambda self: self.execution_path("local_missing.csv"))
 
     def __init__(self,
-                 msas: StandardizedOutput,
+                 msas: Union[StandardizedOutput, DataStream],
                  convert: str,
                  **kwargs):
         """
@@ -91,8 +91,11 @@ echo "=== MSA ready ==="
         self.msas_stream = resolve_input_to_datastream(msas, fallback_stream="msas")
         self.convert = convert
 
-        # Get the MSA table path from upstream
-        self.input_msa_table = msas.tables.msas.info.path
+        self.input_msa_table = self.msas_stream.map_table
+        if not self.input_msa_table:
+            if isinstance(msas, DataStream):
+                raise ValueError("MSA requires a stream with a map_table")
+            self.input_msa_table = msas.tables.msas.info.path
 
         super().__init__(**kwargs)
 
@@ -127,6 +130,7 @@ echo "=== MSA ready ==="
         """Generate MSA conversion script."""
         config_data = {
             "input_msa_table": self.input_msa_table,
+            "selected_ids": list(self.msas_stream.ids),
             "convert": self.convert,
             "output_folder": self.output_msas_folder,
             "output_msas_csv": self.output_msas_csv,
@@ -193,6 +197,7 @@ python "{self.msa_py}" --config "{self.config_json}"
                 "convert": self.convert,
                 "input_format": self.msas_stream.format,
                 "input_msa_table": self.input_msa_table,
+            "selected_ids": list(self.msas_stream.ids),
                 "msa_count": len(self.msas_stream)
             }
         })

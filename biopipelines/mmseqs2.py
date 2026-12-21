@@ -67,7 +67,7 @@ class MMseqs2(BaseConfig):
     """
 
     TOOL_NAME = "MMseqs2"
-    TOOL_VERSION = "1.12"
+    TOOL_VERSION = "1.13"
 
     @classmethod
     def _install_script(cls, folders, env_manager="mamba", force_reinstall=False, **kwargs):
@@ -287,10 +287,10 @@ python {self.helper_script} \\
     "{self.output_msa_csv}" \\
     "{self.client_script}" \\
     --output_format {self.output_format} \\
-    --server_dir "{server_dir}"{url_flag} \\
+    --timeout {self.timeout} --server_dir "{server_dir}"{url_flag} \\
     --missing_csv "{self.missing_csv}"{upstream_flag}{self._generate_mask_arguments()}
 
-echo "MMseqs2 processing completed"
+BP_MAIN_RC=$?
 
 """
 
@@ -394,7 +394,7 @@ class MMseqs2Server(BaseConfig):
     """
 
     TOOL_NAME = "MMseqs2Server"
-    TOOL_VERSION = "1.11"
+    TOOL_VERSION = "1.12"
 
     @classmethod
     def _install_script(cls, folders, env_manager="mamba", force_reinstall=False,

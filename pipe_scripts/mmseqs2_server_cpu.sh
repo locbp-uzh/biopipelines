@@ -139,6 +139,40 @@ PIDFILE_DIR="$MMSEQS2_SHARED_FOLDER/vmtouch_pids"
 
 # 0 until the ready path writes CPU_SERVER, so a death during the load never deletes a peer's advertisement.
 SERVER_READY=0
+active_job=""
+heartbeat_pid=""
+cg=/sys/fs/cgroup
+cg_path=""
+if [[ -r /proc/self/cgroup ]]; then cg_path=$(awk -F: '$1=="0"{print $3}' /proc/self/cgroup); fi
+[[ ! -r "$cg$cg_path/memory.max" ]] || cg="$cg$cg_path"
+
+snapshot() {
+  log "phase=$1 job=$active_job"
+  for f in memory.current memory.max memory.peak memory.events memory.stat; do
+    [[ -r "$cg/$f" ]] || continue
+    echo "$f"
+    if [[ "$f" == memory.stat ]]; then
+      grep -E '^(anon|file|unevictable) ' "$cg/$f" || true
+    else
+      cat "$cg/$f" || true
+    fi
+  done
+  df -h "$RESULTS_DIR" || true
+  df -i "$RESULTS_DIR" || true
+}
+
+publish() {
+  local path="$RESULTS_DIR/$active_job.status"
+  printf '%s\n' "$@" > "$path.tmp" && mv -f "$path.tmp" "$path" || return 1
+  active_job=""
+}
+
+stop_pulse() {
+  if [[ -n "$heartbeat_pid" ]]; then
+    kill "$heartbeat_pid" 2>/dev/null || true
+    heartbeat_pid=""
+  fi
+}
 
 # Cleanup on exit. Wired to EXIT so a crash, `set -e` abort, or signal all
 # release the mlocked indices — otherwise hundreds of GB stay pinned on the node
@@ -150,6 +184,11 @@ cleanup() {
   # Captured first so a death during the load still reports FAILED to SLURM instead of exiting 0 through the trap.
   local rc=$?
   trap - EXIT SIGINT SIGTERM
+  stop_pulse
+  if [[ -n "$active_job" ]]; then
+    snapshot failure
+    publish FAILED "server stopped rc=$rc" || true
+  fi
   log "MMseqs2 CPU server shutting down (exit status $rc)"
   # Release the mlocked indices so the RAM is freed for other jobs: kill every
   # vmtouch daemon we started (one per byte-range, tracked via pidfiles).
@@ -227,7 +266,7 @@ log "Memory settings: MMSEQS_MAX_MEMORY=$MMSEQS_MAX_MEMORY, OMP_NUM_THREADS=$OMP
 strip_trailing_null() {
     local f=$1
     [[ -f "$f" ]] || return 0
-    if [[ "$(tail -c 1 "$f")" == $'\0' ]]; then
+    if [[ "$(tail -c 1 "$f" | od -An -tu1 | tr -d ' ')" == 0 ]]; then
         log "Removing trailing NUL byte from $f"
         head -c -1 "$f" > "${f}.clean" && mv "${f}.clean" "$f"
     fi
@@ -237,15 +276,8 @@ convert_a3m_to_csv() {
     local a3m_file=$1
     local output_file=$2
 
-    # Write CSV header
-    echo "key,sequence" > "$output_file"
-
-    # Extract sequences (ignore headers) and prefix with -1
-    awk '/^[^>]/ {print "-1," $0}' "$a3m_file" >> "$output_file"
-
-    # Log the number of sequences written
-    local line_count=$(wc -l < "$output_file")
-    log "CSV file created with $((line_count - 1)) data rows"
+    awk 'BEGIN {print "key,sequence"} /^>/ {if (seq!="") print "-1," seq; seq=""; next}
+         !/^#/ {seq=seq $0} END {if (seq!="") print "-1," seq}' "$a3m_file" > "$output_file"
 }
 
 # Load the CPU-side index files into RAM and lock them there. colabfold_search's
@@ -365,7 +397,30 @@ stage_uniref_to_shm() {
 if [[ "$USE_SHM" == "1" ]]; then
   stage_uniref_to_shm
 else
-  lock_indices_in_ram
+  for idx in "$UNIREF_PATH.idx" "$ENVDB_PATH.idx"; do
+    [[ -s "$idx" ]] || { log "index not found: $idx"; exit 1; }
+  done
+  snapshot warmup
+  limit=$(awk '/MemTotal/{printf "%.0f", $2*1024}' /proc/meminfo)
+  if [[ -n "$SLURM_MEM_PER_NODE" ]] && (( SLURM_MEM_PER_NODE*1048576 < limit )); then
+    limit=$((SLURM_MEM_PER_NODE*1048576))
+  fi
+  if [[ -r "$cg/memory.max" ]]; then
+    bound=$(cat "$cg/memory.max")
+    if [[ "$bound" =~ ^[0-9]+$ ]] && (( bound < limit )); then limit=$bound; fi
+  fi
+  pinned=$(( $(stat -c %s "$UNIREF_PATH.idx") + $(stat -c %s "$ENVDB_PATH.idx") ))
+  margin=${BP_MSA_HEADROOM_MIB:-16384}
+  scratch=${BP_MSA_SCRATCH_MIB:-32768}
+  available=$((limit/1048576-margin))
+  (( available > scratch )) || { log "Insufficient memory budget"; exit 1; }
+  if (( pinned/1048576 + scratch >= available )); then
+    log "WARNING: disabling index pinning, indices=$pinned bytes limit=$limit margin=$margin MiB"
+    export MMSEQS_MAX_MEMORY="${available}M"
+  else
+    export MMSEQS_MAX_MEMORY="$((available-pinned/1048576))M"
+    lock_indices_in_ram
+  fi
 fi
 
 # Now the index is resident: advertise the server as ready and release the
@@ -387,6 +442,7 @@ cleanup_old_files() {
 
     # Clean old result files (.a3m, .csv, .status) - these are copied to client paths anyway
     local status_count=$(find "$RESULTS_DIR" -type f -name "*.status" -mtime +1 -delete -print 2>/dev/null | wc -l)
+    find "$RESULTS_DIR" -maxdepth 1 -name "*.heartbeat" -mtime +1 -delete 2>/dev/null || true
     local a3m_count=$(find "$RESULTS_DIR" -type f -name "*.a3m" -mtime +1 -delete -print 2>/dev/null | wc -l)
     local csv_count=$(find "$RESULTS_DIR" -type f -name "*.csv" -mtime +1 -delete -print 2>/dev/null | wc -l)
 
@@ -423,13 +479,9 @@ cleanup_old_files() {
 }
 
 recover_orphaned_jobs() {
-    # Recover jobs claimed by a dead server. Each claimed job lives at
-    # $TMP_DIR/<job_id>/<job_id>.job. If that dir is older than 30 min and the job
-    # still has no status file, the server processing it died — requeue the .job
-    # so another server (or a restart) re-runs it.
+    # An expired claim is terminal. Only the client knows which ids remain.
     local max_age_seconds=1800  # 30 minutes
     local current_time=$(date +%s)
-    local recovered_count=0
     local failed_count=0
 
     log "Scanning for orphaned jobs (older than 30 minutes)..."
@@ -446,23 +498,13 @@ recover_orphaned_jobs() {
         [[ $age -gt $max_age_seconds ]] || continue
 
         local status_file="$RESULTS_DIR/$job_id.status"
-        [[ -f "$status_file" ]] && { rm -rf "$job_dir"; continue; }   # already finished
-
-        log "Recovering orphaned job: $job_id (age: $((age / 60)) minutes)"
-        if mv "$job_file" "$JOB_QUEUE_DIR/" 2>/dev/null; then
-            log "Requeued job file: ${job_id}.job"
-            recovered_count=$((recovered_count + 1))
-        else
-            log "Warning: could not requeue ${job_id}.job - marking failed"
-            echo -e "FAILED\nServer died during processing and job cannot be recovered" > "$status_file"
-            failed_count=$((failed_count + 1))
-        fi
-        rm -rf "$job_dir"
+        [[ ! -f "$status_file" ]] || continue
+        local pulse="$RESULTS_DIR/$job_id.heartbeat"
+        if [[ -f "$pulse" ]] && (( current_time - $(stat -c %Y "$pulse") < 180 )); then continue; fi
+        printf 'FAILED\nLost service heartbeat\n' > "$status_file.tmp" && mv "$status_file.tmp" "$status_file"
+        failed_count=$((failed_count + 1))
     done
 
-    if [[ $recovered_count -gt 0 ]]; then
-        log "Recovered $recovered_count orphaned jobs"
-    fi
     if [[ $failed_count -gt 0 ]]; then
         log "Marked $failed_count unrecoverable orphaned jobs as failed"
     fi
@@ -517,23 +559,41 @@ while true; do
   done
 
   if [[ -n "$claimed" ]]; then
-    LAST_JOB_TIME=$(date +%s)   # reset idle clock: we have work
+    LAST_JOB_TIME=$(date +%s)
+    active_job="$job_id"
+    pulse="$RESULTS_DIR/$job_id.heartbeat"
+    echo "${SLURM_JOB_ID:-local}" > "$pulse"
+    (while kill -0 "$$" 2>/dev/null; do touch "$pulse"; sleep 30; done) </dev/null >/dev/null 2>&1 &
+    heartbeat_pid=$!
 
-    output_format="a3m"; fasta=""; output_dir=""
+    output_format="a3m"; fasta=""; output_dir=""; output_path=""
     while IFS='=' read -r key val; do
       case $key in
         fasta)         fasta="$val"         ;;
         output_format) output_format="$val" ;;
         output_dir)    output_dir="$val"    ;;
+        output_path)   output_path="$val"   ;;
       esac
     done < "$claimed"
 
     if [[ -z "$fasta" || ! -f "$fasta" ]]; then
       log "ERROR: multi-FASTA not found for $job_id at '$fasta'"
-      echo -e "FAILED\nInput FASTA not found" > "$RESULTS_DIR/$job_id.status"
+      publish FAILED "Input FASTA not found"
       rm -rf "$job_dir"
     else
       nseq=$(grep -c '^>' "$fasta" 2>/dev/null || echo 0)
+      single=0
+      if [[ -z "$output_dir" ]]; then
+        single=1
+        output_dir="$RESULTS_DIR"
+        if [[ "$nseq" != 1 ]]; then
+          publish FAILED "Single-output client requires one query"
+          stop_pulse
+          continue
+        fi
+        sed 's/^>.*/>0/' "$fasta" > "$job_dir/input.fasta" || exit 1
+        fasta="$job_dir/input.fasta"
+      fi
       log "Picked up job $job_id ($nseq sequences)"
       cf_out="$job_dir/cf_out"; mkdir -p "$cf_out"
       ext="a3m"; [[ "$output_format" == "csv" ]] && ext="csv"
@@ -543,14 +603,19 @@ while true; do
       # UniRef alone. Shared-cluster mode searches both DBs (default --use-env 1).
       cf_extra=()
       [[ "$USE_SHM" == "1" ]] && cf_extra+=(--use-env 0)
-      if ! colabfold_search "$fasta" "$DB_DIR" "$cf_out" \
+      snapshot search
+      "$COLABFOLD_BIN/colabfold_search" "$fasta" "$DB_DIR" "$cf_out" \
         --mmseqs "$MMSEQS_BIN" \
         --db-load-mode 2 \
         "${cf_extra[@]}" \
-        --threads "$SEARCH_THREADS"; then
-        log "colabfold_search failed for job $job_id"
-        echo -e "FAILED\nSearch failed" > "$RESULTS_DIR/$job_id.status"
+        --threads "$SEARCH_THREADS" 2> "$job_dir/search.stderr"
+      search_rc=$?
+      if (( search_rc != 0 )); then
+        tail -n 30 "$job_dir/search.stderr" >&2
+        snapshot failure
+        publish FAILED "Search exited $search_rc"
       else
+        snapshot conversion
         # The client aliases queries to sequential integer headers (0,1,2,...),
         # so colabfold_search writes "<alias>.a3m" (digits are safe_filename-safe,
         # no character mangling, no collisions). Pass each result through under the
@@ -559,35 +624,46 @@ while true; do
         produced=0; total=0
         while IFS= read -r alias; do
           total=$((total+1))
+          [[ "$alias" =~ ^[0-9]+$ ]] || { log "Invalid query alias"; continue; }
           src="$cf_out/$alias.a3m"
           if [[ ! -f "$src" ]]; then
             log "WARNING: no a3m produced for query alias $alias"
             continue
           fi
-          strip_trailing_null "$src"
+          dst="$output_dir/$alias.$ext"
+          if (( single )); then
+            dst=${output_path:-$RESULTS_DIR/$job_id.$ext}
+            mkdir -p "$(dirname "$dst")" || continue
+          fi
+          strip_trailing_null "$src" || continue
           if [[ "$ext" == "csv" ]]; then
-            convert_a3m_to_csv "$src" "$output_dir/$alias.csv"
+            convert_a3m_to_csv "$src" "$dst.tmp"
           else
-            cp "$src" "$output_dir/$alias.a3m"
+            cp "$src" "$dst.tmp"
+          fi
+          rc=$?
+          if (( rc != 0 )) || [[ ! -s "$dst.tmp" ]] || ! awk '!/^[>#]/ && $0!="key,sequence" && NF {ok=1} END {exit !ok}' "$dst.tmp" || ! mv -f "$dst.tmp" "$dst"; then
+            log "write failed alias=$alias rc=$rc"
+            snapshot failure
+            continue
           fi
           produced=$((produced+1))
         done < <(grep '^>' "$fasta" | sed 's/^>//')
 
-        if (( produced == total )); then
-          echo "SUCCESS" > "$RESULTS_DIR/$job_id.status"
-          log "Job $job_id completed: $produced/$total MSAs written to $output_dir"
+        if (( produced > 0 && produced == total )); then
+          if publish SUCCESS "output_file=$dst"; then
+            rm -f "$JOB_QUEUE_DIR/$job_id.fasta"
+            rm -rf "$job_dir"
+          fi
         elif (( produced > 0 )); then
-          echo -e "SUCCESS\npartial=$produced/$total" > "$RESULTS_DIR/$job_id.status"
-          log "Job $job_id partial: $produced/$total MSAs written to $output_dir"
+          publish PARTIAL "partial=$produced/$total"
         else
-          echo -e "FAILED\nNo MSA produced" > "$RESULTS_DIR/$job_id.status"
-          log "Job $job_id FAILED: no MSAs produced"
+          publish FAILED "No MSA produced"
         fi
       fi
-      # Cleanup the job's working dir + queue input FASTA.
-      [[ -f "$fasta" ]] && rm -f "$fasta"
-      rm -rf "$job_dir"
     fi
+    stop_pulse
+    [[ -z "$active_job" ]] || { log "Could not publish job status"; exit 1; }
   fi
 
   # Periodic cleanup and recovery

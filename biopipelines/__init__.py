@@ -9,7 +9,7 @@ Unified pipeline system for protein modeling workflows.
 Provides tool configurations, pipeline orchestration, and seamless integration.
 """
 
-__version__ = "1.6.0"
+__version__ = "1.7.0"
 
 from .pipeline import Pipeline, Bundle, Each, Grouped, Folder, Resources, Suffix, Save, Dependencies, Parallel, Run, Service
 from .base_config import BaseConfig, ToolOutput, IndexedTableContainer
@@ -103,6 +103,7 @@ from .sequence_identity_gate import SequenceIdentityGate
 from .scripting import Scripting
 from .mutagenesis import Mutagenesis
 from .selection import Selection
+from .review import ReviewSet
 from .selection_transfer import SelectionTransfer
 from .distance_selector import DistanceSelector
 from .ligand_atom_selector import LigandAtomSelector
@@ -261,6 +262,7 @@ __all__ = [
     'Scripting',
     'Mutagenesis',
     'Selection',
+    'ReviewSet',
     'SelectionTransfer',
     'DistanceSelector',
     'LigandAtomSelector',

@@ -16,7 +16,9 @@ import re
 
 from biopipelines import tool_tags
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+from biopipelines.config_manager import runtime_root
+
+ROOT = pathlib.Path(runtime_root())
 DOCS = ROOT / "docs" / "tool"
 
 BLURB_CHARS = 150

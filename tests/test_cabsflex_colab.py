@@ -103,6 +103,8 @@ def test_run_script_forces_headless_matplotlib_backend(
     assert "export MPLBACKEND=Agg" in script
     # The export precedes the CABSflex invocation.
     assert script.index("export MPLBACKEND=Agg") < script.index("CABSflex -i")
+    assert script.index("command -v mkdssp") < script.index("CABSflex -i")
+    assert 'command -v dssp' in script and '"$shim/dssp"' in script
 
 
 def test_aa_rebuild_rejected_on_colab(

@@ -80,7 +80,8 @@ class FolderManager:
         """Inject runtime values that are computed from the environment."""
         # Resolve from package location (parent of biopipelines/)
         # This works regardless of the current working directory,
-        biopipelines_folder = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        from biopipelines.config_manager import runtime_root
+        biopipelines_folder = runtime_root()
         user_name = getpass.getuser()
         self.user_name = user_name
 

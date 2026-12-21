@@ -8,6 +8,7 @@ dynamic = ["version"]
 description = "Automated pipeline framework for protein modeling workflows"
 requires-python = ">=3.10"
 dependencies = [
+    "packaging>=23",
     "pandas>=2.2",
     "numpy>=1.26",
     "matplotlib>=3.8",
@@ -22,7 +23,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=7"]
+test = ["pytest>=7", "setuptools>=64"]
 # Colab base-Python deps: conda-only packages from biopipelines.yaml that have
 # no `openbabel`-named PyPI build. Installed via `pip install -e ".[colab]"`.
 colab = ["openbabel-wheel"]
@@ -34,7 +35,7 @@ colab = ["openbabel-wheel"]
 scripting = ["openbabel-wheel"]
 # `bp-mcp` only: the MCP SDK is not needed to author or run pipelines.
 mcp = ["mcp>=2.2"]
-all = ["pytest>=7", "openbabel-wheel", "mcp>=2.2"]
+all = ["pytest>=7", "setuptools>=64", "openbabel-wheel", "mcp>=2.2"]
 
 [project.scripts]
 bp-submit = "biopipelines.cli:submit"
@@ -42,6 +43,8 @@ bp-config = "biopipelines.cli:config"
 bp-run = "biopipelines.cli:run"
 bp-warm = "biopipelines.cli:warm"
 bp-visualize = "biopipelines.cli:visualize"
+bp-doctor = "biopipelines.doctor:main"
+bp-inspect = "biopipelines.assistance:main"
 bp-mcp = "biopipelines.mcp_server:main"
 biopipelines-submit = "biopipelines.cli:submit"
 biopipelines-config = "biopipelines.cli:config"
@@ -53,7 +56,7 @@ biopipelines-visualize = "biopipelines.cli:visualize"
 include = ["biopipelines*"]
 
 [tool.setuptools.package-data]
-"biopipelines.renderers" = ["vendor/*"]
+"biopipelines.renderers" = ["vendor/*", "review.html"]
 
 [tool.setuptools.dynamic]
 version = {attr = "biopipelines.__version__"}

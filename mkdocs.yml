@@ -55,6 +55,8 @@ plugins:
 
 nav:
   - Home: index.md
+  - "What?s new in 1.7": release-1.7.md
+  - Alternative installations: installations.md
   - User Guide: user_manual.md
   - Provenance: provenance.md
   - Tool Reference:

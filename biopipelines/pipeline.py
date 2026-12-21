@@ -10,11 +10,13 @@ and script generation for protein modeling pipelines.
 """
 
 import os
+from contextlib import contextmanager
 import sys
 import json
 import getpass
 import inspect
 import shutil
+from shlex import quote as _shell_path
 import subprocess
 import contextvars
 from typing import Dict, List, Any, Optional, Union
@@ -184,6 +186,7 @@ class Pipeline:
         self.scripts_generated = False
 
         # Batch and resource management
+        self._resume_resources = None
         self.batch_resources = []  # List of resource dicts, one per batch
         self.batch_start_indices = []  # Tool indices where each batch starts
         self.current_batch = -1  # Current batch index (-1 means no Resources() called yet)
@@ -410,6 +413,8 @@ class Pipeline:
         Returns:
             ToolAwareOutput object with standardized output interface and .tool access
         """
+        if self._resume_resources is not None:
+            self.resources()
         # Ensure Resources() has been called before adding tools
         if self.current_batch == -1:
             raise RuntimeError(
@@ -428,7 +433,7 @@ class Pipeline:
         self._assign_step_context(tool_config)
 
         # Configure inputs immediately so tool outputs are properly set
-        tool_config.configure_inputs(self.folders)
+        tool_config.configure_inputs(tool_config._installation_folders(self.folders))
         self._record_input_edges(tool_config)
         
         # Add to pipeline
@@ -472,6 +477,8 @@ class Pipeline:
         Returns:
             ToolOutput object for the registered tool
         """
+        if self._resume_resources is not None:
+            self.resources()
         # Ensure Resources() has been called before adding tools.
         # Resource specs (gpu/memory/time/cpus) are only meaningful for batch
         # schedulers that consume them (slurm/lsf/pbs). In on-the-fly mode, or
@@ -508,7 +515,7 @@ class Pipeline:
         self._assign_step_context(tool_config)
 
         # Configure inputs immediately
-        tool_config.configure_inputs(self.folders)
+        tool_config.configure_inputs(tool_config._installation_folders(self.folders))
         self._record_input_edges(tool_config)
 
         # Add to pipeline
@@ -554,7 +561,9 @@ class Pipeline:
         log_path = os.path.join(self.folders["logs"], f"{tool_config.script_basename}.log")
 
         # Generate the tool script
+        from .installations import check_script
         script_content = tool_config.generate_script(tool_script_path)
+        check_script(tool_config, script_content)
         with open(tool_script_path, 'w', encoding='utf-8', newline='\n') as f:
             f.write(script_content)
         os.chmod(tool_script_path, 0o755)
@@ -693,6 +702,7 @@ class Pipeline:
         self._save_original_pipeline_script()
 
         print(f"Pipeline saved to: {script_path}")
+        print(f'Preview resources and declared outputs with bp-inspect plan "{self.folders["output"]}"')
         return script_path
     
     def _page_refresh_lines(self) -> list:
@@ -824,7 +834,7 @@ class Pipeline:
                         prev_tool_output.update_outputs({})
             
             # Now configure this tool's inputs (dependencies should have outputs now)
-            tool.configure_inputs(self.folders)
+            tool.configure_inputs(tool._installation_folders(self.folders))
             
             # Set up this tool's outputs
             try:
@@ -884,6 +894,7 @@ class Pipeline:
             "#!/bin/bash",
             f"# Generated pipeline: {self.project}",
             f"# Tools: {', '.join([t.TOOL_NAME for t in self.tools])}",
+            "BP_STARTED_AT=$SECONDS",
             "",
             "umask 002  # Make all files group-writable by default",
             "",
@@ -927,7 +938,7 @@ class Pipeline:
             "BP_FAILED_STEPS=0",
             *self._kill_trap_lines(self.tools),
             "echo Configuration",
-            f"{config_script} | tee {os.path.join(self.folders['output'], f'{self.project}_config.txt')}",
+            f"{_shell_path(config_script)} | tee {_shell_path(os.path.join(self.folders['output'], f'{self.project}_config.txt'))}",
             "echo"
         ]
 
@@ -937,7 +948,9 @@ class Pipeline:
         for tool in self.tools:
             # Generate tool-specific script
             tool_script_path = os.path.join(self.folders["runtime"], f"{tool.script_basename}.sh")
+            from .installations import check_script
             tool_script_content = tool.generate_script(tool_script_path)
+            check_script(tool, tool_script_content)
             
             # Write tool script
             with open(tool_script_path, 'w', encoding='utf-8', newline='\n') as f:
@@ -967,7 +980,7 @@ class Pipeline:
             tool_folder_log = os.path.join(tool.output_folder, "_log")
             script_lines.extend([
                 f"echo {tool.TOOL_NAME}",
-                f"{self._edf_prefix(tool)}{tool_script_path} 2>&1 | tee {log_file} {tool_folder_log}",
+                f"{self._edf_prefix(tool)}{_shell_path(tool_script_path)} 2>&1 | tee {_shell_path(log_file)} {_shell_path(tool_folder_log)}",
                 *self._step_failure_guard(tool),
                 "echo"
             ])
@@ -983,6 +996,9 @@ class Pipeline:
             f"echo {self.folders['output']}"
         ])
         script_lines.extend(self._page_refresh_lines())
+        import shlex
+        elapsed = shlex.quote(os.path.join(self.folders["runtime"], "local_elapsed.json"))
+        script_lines.append("printf '{\"elapsed_seconds\":%d}\\n' \"$((SECONDS-BP_STARTED_AT))\" > " + elapsed)
         script_lines.extend(self._failed_step_exit_lines())
         
         return "\n".join(script_lines)
@@ -1403,7 +1419,7 @@ class Pipeline:
                     memory_per_cpu_mb,
                 )
                 lines.append(f"  echo {tool.TOOL_NAME}")
-                lines.append(f"  {prefix}{tool_script_path} 2>&1 | tee {log_file} {tool_folder_log}")
+                lines.append(f"  {prefix}{_shell_path(tool_script_path)} 2>&1 | tee {_shell_path(log_file)} {_shell_path(tool_folder_log)}")
                 # Exit the subshell so `wait` sees the failure; the pack's own counter takes it from there.
                 lines.extend(self._step_failure_guard(tool, indent="  ", exit_on_failure=True, successors=run["tools"][tool_idx + 1:]))
             lines.append(") &")
@@ -1551,7 +1567,7 @@ umask 002
 {module_load}
 
 # Execute pipeline
-{self.pipeline_script}
+{_shell_path(self.pipeline_script)}
 """
         job_path = os.path.join(self.folders["runtime"], self._batch_script_name())
         with open(job_path, 'w', encoding='utf-8', newline='\n') as f:
@@ -1645,7 +1661,7 @@ umask 002
 {module_load}
 
 # Execute pipeline batch {batch_idx + 1}
-{os.path.join(self.folders["runtime"], f"pipeline_batch{batch_idx + 1}.sh")}
+{_shell_path(os.path.join(self.folders["runtime"], f"pipeline_batch{batch_idx + 1}.sh"))}
 """
             batch_job_path = os.path.join(self.folders["runtime"], self._batch_script_name(batch_idx))
             with open(batch_job_path, 'w', encoding='utf-8', newline='\n') as f:
@@ -1763,7 +1779,7 @@ umask 002
             "BP_FAILED_STEPS=0",
             *self._kill_trap_lines(packed_tools or batch_tools),
             "echo Configuration",
-            f"{config_script} | tee -a {os.path.join(self.folders['output'], f'{self.project}_config.txt')}",
+            f"{_shell_path(config_script)} | tee -a {_shell_path(os.path.join(self.folders['output'], f'{self.project}_config.txt'))}",
             "echo"
         ]
 
@@ -1779,7 +1795,7 @@ umask 002
                 log_file = os.path.join(self.folders["logs"], f"{tool.script_basename}.log")
                 tool_folder_log = os.path.join(tool.output_folder, "_log")
 
-                script_lines.extend([f"echo {tool.TOOL_NAME}", f"{self._edf_prefix(tool)}{tool_script_path} 2>&1 | tee {log_file} {tool_folder_log}", *self._step_failure_guard(tool), "echo"])
+                script_lines.extend([f"echo {tool.TOOL_NAME}", f"{self._edf_prefix(tool)}{_shell_path(tool_script_path)} 2>&1 | tee {_shell_path(log_file)} {_shell_path(tool_folder_log)}", *self._step_failure_guard(tool), "echo"])
 
         # Final steps
         script_lines.extend(["echo", f"echo Batch {batch_idx + 1} done"])
@@ -1838,6 +1854,13 @@ umask 002
         else:
             new_parents = [self.current_batch - 1] if self.current_batch > 0 else []
         return new_parents, after_parents
+    def _resource_defaults(self):
+        if self._resume_resources is not None:
+            return self._resume_resources
+        if self.batch_resources:
+            return self.batch_resources[-1]
+        return {"gpu": None, "gpus": 1, "memory": "15GB", "time": "24:00:00"}
+
     def resources(self, gpu: str = None, memory: str = None, time: str = None, cpus: int = None, gpus: int = None, **scheduler_options):
         """
         Configure computational resources and start a new batch.
@@ -1939,32 +1962,15 @@ umask 002
         if cpus is not None:
             scheduler_options = {**scheduler_options, "cpus": cpus}
 
-        # Determine resources for this batch
-        if self.current_batch == 0:
-            # First batch: use provided values or defaults
-            batch_res = {
-                "gpu": gpu if gpu is not None else None,
-                "gpus": gpus if gpus is not None else 1,
-                "memory": memory if memory is not None else "15GB",
-                "time": time if time is not None else "24:00:00",
-                options_key: scheduler_options if scheduler_options else {}
-            }
-        else:
-            # Subsequent batches: inherit from previous if not specified
-            prev_res = self.batch_resources[self.current_batch - 1]
-            prev_opts = prev_res.get(options_key, {})
-            if scheduler_options:
-                merged_opts = {**prev_opts, **scheduler_options}
-            else:
-                merged_opts = prev_opts
-            batch_res = {
-                "gpu": gpu if gpu is not None else prev_res["gpu"],
-                "gpus": gpus if gpus is not None else prev_res.get("gpus", 1),
-                "memory": memory if memory is not None else prev_res["memory"],
-                "time": time if time is not None else prev_res["time"],
-                options_key: merged_opts
-            }
-
+        prev = self._resource_defaults()
+        batch_res = {
+            "gpu": gpu if gpu is not None else prev["gpu"],
+            "gpus": gpus if gpus is not None else prev["gpus"],
+            "memory": memory if memory is not None else prev["memory"],
+            "time": time if time is not None else prev["time"],
+            options_key: {**prev.get(options_key, {}), **scheduler_options},
+        }
+        self._resume_resources = None
         self.batch_resources.append(batch_res)
 
         if self.current_batch > 0:
@@ -2349,6 +2355,23 @@ def regenerate_pipeline_page(runtime_folder: str, allow_external: bool = False) 
 
 
 # Module-level convenience functions for use within Pipeline context
+@contextmanager
+def _resource_scope(pipeline, previous):
+    try:
+        yield
+    finally:
+        # Open a continuation only if another tool follows.
+        pipeline._resume_resources = previous
+
+
+@contextmanager
+def _suffix_scope(pipeline, previous):
+    try:
+        yield
+    finally:
+        pipeline.set_suffix(previous)
+
+
 def Resources(**kwargs):
     """
     Set global resources for all tools in the active pipeline.
@@ -2375,7 +2398,9 @@ def Resources(**kwargs):
             "Resources() must be called within a Pipeline context. "
             "Use: with Pipeline(...): Resources(...)"
         )
+    previous = pipeline._resource_defaults()
     pipeline.resources(**kwargs)
+    return _resource_scope(pipeline, previous)
 
 
 def Suffix(suffix: str = ""):
@@ -2405,7 +2430,9 @@ def Suffix(suffix: str = ""):
             "Suffix() must be called within a Pipeline context. "
             "Use: with Pipeline(...): Suffix('...')"
         )
+    previous = pipeline.current_suffix
     pipeline.set_suffix(suffix)
+    return _suffix_scope(pipeline, previous)
 
 
 def Save():

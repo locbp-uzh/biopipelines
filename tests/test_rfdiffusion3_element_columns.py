@@ -30,7 +30,7 @@ def _written_by_pdbio(path):
     builder.init_seg("    ")
     builder.init_residue("ALA", " ", 1, " ")
     builder.init_atom("CA", [0.0, 0.0, 0.0], 0.0, 1.0, " ", " CA ", 1, "C")
-    builder.init_residue("H_LIG", "H", 2, " ")
+    builder.init_residue("LIG", "H", 2, " ")
     builder.init_atom("SI1", [1.0, 0.0, 0.0], 0.0, 1.0, " ", "SI1 ", 2, "SI")
     writer = PDBIO()
     writer.set_structure(builder.get_structure())

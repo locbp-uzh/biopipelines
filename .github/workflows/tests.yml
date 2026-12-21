@@ -36,3 +36,33 @@ jobs:
       - name: Run the per-tool parameter suites
         # They need neither GPU nor network and are opt-in locally, so CI runs them.
         run: pytest tests/tool_parameters -v -m tool_parameters
+
+      - name: Test the release wheel outside the checkout
+        if: matrix.python-version == '3.12'
+        run: |
+          python -m pip install build
+          root="$RUNNER_TEMP/wheel smoke"
+          python -m build --outdir "$root/dist"
+          awk '/^```python$/ {copy=1; next} copy && /^```/ {exit} copy' docs/release-1.7.md > "$root/example.py"
+          cd "$root"
+          unset PYTHONPATH
+          python -m venv env
+          source env/bin/activate
+          python -m pip install dist/*.whl
+          python -m pip check
+          export BIOPIPELINES_CONFIG_DIR="$PWD/local site"
+          export BIOPIPELINES_CONFIG_VARIANT=local
+          bp-config init "$BIOPIPELINES_CONFIG_DIR" --variant local
+          bp-doctor
+          bp-run example.py
+          job="$PWD/outputs/Example/FiveRows_001"
+          bp-inspect handoff "$job" > handoff.json
+          bp-visualize "$job/002_Panda" --mode interactive -o review.html
+          python - "$job" <<'PY'
+          import csv, json, sys
+          from pathlib import Path
+          assert json.loads(Path("handoff.json").read_text())["facts"]["counts"] == {"completed": 2}
+          with (Path(sys.argv[1]) / "002_Panda/tables/sort.csv").open() as f:
+              assert [r["id"] for r in csv.DictReader(f)] == [f"x_{i}" for i in reversed(range(5))]
+          assert 'id="rv-data"' in Path("review.html").read_text()
+          PY

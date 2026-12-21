@@ -132,7 +132,7 @@ class Mock(BaseConfig):
     """Stub tool for tests. See module docstring for usage."""
 
     TOOL_NAME = "Mock"
-    TOOL_VERSION = "1.6"
+    TOOL_VERSION = "1.7"
 
     # streams={...} is a documented feature: the caller names the streams.
     USER_STREAM_NAMES = True
@@ -265,7 +265,7 @@ echo "=== Mock ready ==="
         return parent_ids, provenance, list(named.keys()), axes
 
     def _validate_specs(self):
-        n = len(self.parent_ids)
+        n = (len(self.parent_ids) if self.source_streams else id_patterns.count_ids(self.parent_ids))
         for name, spec in self.stream_specs.items():
             vals = spec.get("values")
             if vals is not None and len(vals) != n:
