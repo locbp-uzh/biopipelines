@@ -14,6 +14,12 @@ The pre-commit hook (`versions/check_tool_edits.py`) refuses any commit that mod
 
 ## [unreleased]
 
+### Framework
+
+### Tools
+
+## [1.7.0] — 2026-12-21
+
 ### Version changes
 
 <!-- release-table:start -->
